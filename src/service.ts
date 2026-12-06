@@ -242,10 +242,30 @@ function normalizePath(p: string): string {
   return process.platform === 'win32' ? trimmed.toLowerCase() : trimmed
 }
 
-/**
- * Read the durable session header's cwd without booting the session: the log's
- * first zstd frame is the header event itself, so decode exactly that frame.
- */
+/** Locate the header frame using the block lengths defined in RFC 8878 section 3.1.1. */
+function firstSessionFrame(bytes: Buffer): Buffer | undefined {
+  if (bytes.length < 5 || bytes.readUInt32LE(0) !== 0xfd2fb528) return undefined
+  const descriptor = bytes[4]
+  if ((descriptor & 0x18) !== 0) return undefined
+  const singleSegment = (descriptor & 0x20) !== 0
+  const dictionaryBytes = [0, 1, 2, 4][descriptor & 3]
+  const sizeBytes = [singleSegment ? 1 : 0, 2, 4, 8][descriptor >>> 6]
+  let offset = 5 + (singleSegment ? 0 : 1) + dictionaryBytes + sizeBytes
+  while (offset + 3 <= bytes.length) {
+    const block = bytes.readUIntLE(offset, 3)
+    const kind = (block >>> 1) & 3
+    if (kind === 3) return undefined
+    // A run-length encoded block stores one byte regardless of its decoded length.
+    offset += 3 + (kind === 1 ? 1 : block >>> 3)
+    if ((block & 1) !== 0) {
+      const end = offset + ((descriptor & 4) !== 0 ? 4 : 0)
+      return end <= bytes.length ? bytes.subarray(0, end) : undefined
+    }
+  }
+  return undefined
+}
+
+/** Read the durable session header's cwd without booting the session. */
 function decodeSessionHeaderCwd(logPath: string): string | undefined {
   let fd: number | undefined
   try {
@@ -254,7 +274,9 @@ function decodeSessionHeaderCwd(logPath: string): string | undefined {
     fd = openSync(logPath, 'r')
     const buf = Buffer.alloc(64 * 1024)
     const count = readSync(fd, buf, 0, buf.length, 0)
-    const text = zstdDecompressSync(buf.subarray(0, count), { maxOutputLength: buf.length }).toString('utf8')
+    const frame = firstSessionFrame(buf.subarray(0, count))
+    if (frame === undefined) return undefined
+    const text = zstdDecompressSync(frame, { maxOutputLength: buf.length }).toString('utf8')
     const header = JSON.parse(text.split('\n')[0]) as { cwd?: unknown }
     return typeof header.cwd === 'string' && header.cwd.length > 0 ? header.cwd : undefined
   } catch {

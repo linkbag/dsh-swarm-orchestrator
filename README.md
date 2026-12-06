@@ -14,7 +14,7 @@ It has already shipped real work: the first production run reverse-engineered a 
 
 ### Current DSH and local Ollama models
 
-Version 0.6.35 supports the managed subagent API in DSH 0.2.2-rc.5 and 0.2.3-alpha.4. Swarm uses the Host's authenticated owner connection and inherits the dispatching session's permissions. A role may select a named DSH agent preset in the Roster. On these hosts, put tool restrictions in that preset. A role with a legacy `toolFilter` will stop before dispatch until the operator migrates its restrictions. Its persona text is included in the child's task instructions.
+Version 0.6.36 supports the managed subagent API in DSH 0.2.2-rc.5 and 0.2.3-alpha.4. Swarm uses the Host's authenticated owner connection and inherits the dispatching session's permissions. A role may select a named DSH agent preset in the Roster. On these hosts, put tool restrictions in that preset. A role with a legacy `toolFilter` will stop before dispatch until the operator migrates its restrictions. Its persona text is included in the child's task instructions.
 
 To use Ollama on the same machine, add its route to the web profile's `llm-pi-ai` provider map. Keep all existing provider entries. Use a model ID returned by your own `ollama list` and match the context window to its deployment.
 
@@ -355,7 +355,7 @@ Written plainly, because a limit you discover in production costs far more than 
 
 ## Status
 
-Version 0.6.35 was exercised against DSH 0.2.2-rc.5 and 0.2.3-alpha.4 with a local Ollama model. Authenticated dashboard checks cover the board, workspace lookup and event stream. In isolated profiles, a restricted Qwen4 child completed the assigned task and its model requests appeared in the run ledger. The offline suite covers scheduling, recovery, cancellation, review gates, storage ownership, authenticated routes and the model catalog.
+Version 0.6.36 was exercised on Node 24.23 with DSH 0.2.2-rc.5 and 0.2.3-alpha.4 and a local Ollama model. Workspace lookup reads the header of an idle chat independently of later events in its compressed log. Authenticated dashboard checks cover the board, workspace lookup and event stream. In isolated profiles, a restricted Qwen4 child completed the assigned task and its model requests appeared in the run ledger. The offline suite covers scheduling, recovery, cancellation, review gates, storage ownership, authenticated routes and the model catalog.
 
 ## License
 

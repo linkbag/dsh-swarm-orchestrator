@@ -2,6 +2,11 @@
 
 Notable changes to `dsh-swarm-orchestrator`. Versions follow the npm package.
 
+## 0.6.36 — saved-chat workspace lookup
+
+- Read the first complete Zstandard frame when resolving an idle chat's workspace. Node 24.23 can decode multiple frames in one call, so later conversation data could previously exhaust the header read limit and the board would show all workspaces.
+- Keep the 64 KiB bounds on both input and decoded output. A truncated or invalid header leaves the chat unresolved. A torn event after a complete header still permits workspace lookup.
+
 ## 0.6.35 — current DSH, local models and orchestration recovery
 
 - Support carrier-admitted and Connection-admitted HTTP requests, browser mount prefixes and stored V3, V4 and earlier session headers. An authenticated owner receives a diagnostic when startup cannot open the journal.
