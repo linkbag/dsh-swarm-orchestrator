@@ -18,13 +18,14 @@ export const ROUTE_LIMITS = {
 interface WebRouteLike {
   kind: 'exact' | 'prefix'
   path: string
-  handler(req: IncomingMessage, res: ServerResponse): void | Promise<void>
+  auth: 'required'
+  handler(req: IncomingMessage, res: ServerResponse, admittedPeer?: unknown): void | Promise<void>
 }
 interface WebServerLike {
   register(route: WebRouteLike): () => void
 }
 interface ConnectionLike {
-  admit(request: { readonly headers: IncomingMessage['headers'] }): { readonly peer: unknown } | { readonly rejection: 401 | 403 }
+  admit(request: IncomingMessage): { readonly peer: unknown } | { readonly rejection: 401 | 403 | 503 }
 }
 
 class HttpError extends Error {
@@ -124,7 +125,7 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
  * One shared board stream remains cheap. Slow readers get one coalesced latest
  * event (not an unbounded queue), a drain deadline, and deterministic cleanup.
  */
-function openBoardStream(req: IncomingMessage, res: ServerResponse, service: SwarmService, streams: Set<() => void>): void {
+function openBoardStream(req: IncomingMessage, res: ServerResponse, service: SwarmService, streams: Set<() => void>, peerSignal?: AbortSignal): void {
   let closed = false
   let blocked = false
   let pending: string | undefined
@@ -141,6 +142,7 @@ function openBoardStream(req: IncomingMessage, res: ServerResponse, service: Swa
     res.off('close', cleanup)
     res.off('error', cleanup)
     res.off('drain', onDrain)
+    peerSignal?.removeEventListener('abort', cleanup)
     unsubscribe()
     pending = undefined
     streams.delete(cleanup)
@@ -169,6 +171,7 @@ function openBoardStream(req: IncomingMessage, res: ServerResponse, service: Swa
     if (frame !== undefined) write(frame)
   }
   streams.add(cleanup)
+  peerSignal?.addEventListener('abort', cleanup, { once: true })
   req.on('aborted', cleanup)
   req.on('error', cleanup)
   // IncomingMessage.close means the REQUEST completed, not an SSE disconnect.
@@ -282,27 +285,40 @@ const METHODS: Readonly<Record<string, string>> = Object.freeze({
 })
 
 /** All /swarm requests use the SAME Host/Origin/auth boundary as Connection. */
-export function registerSwarmRoutes(ctx: Context, service: SwarmService): (() => void) | undefined {
+export function registerSwarmRoutes(ctx: Context, service: SwarmService | undefined, unavailable = 'Swarm is unavailable.'): (() => void) | undefined {
   const webServer = ctx.get('webServer') as unknown as WebServerLike | undefined
   if (webServer === undefined) return undefined
   const streams = new Set<() => void>()
+  let disposed = false
   const unregister = webServer.register({
     kind: 'prefix',
     path: '/swarm',
-    async handler(req, res) {
+    auth: 'required',
+    async handler(req, res, admittedPeer) {
       // Authenticate before parsing even the URL, let alone JSON, SSE or data.
       let actorId = 'authenticated-dashboard'
+      let peerSignal: AbortSignal | undefined
       try {
-        const connection = ctx.get('connection') as unknown as ConnectionLike | undefined
-        if (connection === undefined || typeof connection.admit !== 'function') {
-          sendJson(res, 503, { error: 'connection service unavailable' }, { connection: 'close' }); return
+        // Current web carriers pass the admitted identity directly. Older
+        // hosts expose the same boundary through the Connection service.
+        if (admittedPeer === undefined) {
+          const connection = ctx.get('connection') as unknown as ConnectionLike | undefined
+          if (connection === undefined || typeof connection.admit !== 'function') {
+            sendJson(res, 503, { error: 'connection service unavailable' }, { connection: 'close' }); return
+          }
+          const admission = connection.admit(req)
+          if ('rejection' in admission) {
+            sendJson(res, admission.rejection, { error: 'request refused' }, { connection: 'close' }); return
+          }
+          admittedPeer = admission.peer
         }
-        const admission = connection.admit({ headers: req.headers })
-        if ('rejection' in admission) {
-          sendJson(res, admission.rejection === 401 ? 401 : 403, { error: 'request refused' }, { connection: 'close' }); return
+        if (typeof admittedPeer !== 'object' || admittedPeer === null) throw new Error('missing peer')
+        const peer = admittedPeer as { id?: unknown; principal?: { kind?: unknown }; signal?: AbortSignal }
+        if (peer.principal?.kind !== 'owner' || peer.signal?.aborted) {
+          sendJson(res, 403, { error: 'host owner access required' }, { connection: 'close' }); return
         }
-        if (admission.peer === undefined || admission.peer === null) throw new Error('missing peer')
-        const id = typeof admission.peer === 'object' ? (admission.peer as { id?: unknown }).id : undefined
+        const id = peer.id
+        peerSignal = peer.signal
         if (typeof id === 'string' && id.length <= 128) actorId = 'peer:' + id
       } catch {
         sendJson(res, 503, { error: 'connection admission unavailable' }, { connection: 'close' }); return
@@ -317,6 +333,9 @@ export function registerSwarmRoutes(ctx: Context, service: SwarmService): (() =>
         if (method === undefined) { sendJson(res, 404, { error: 'not found' }); return }
         if (req.method !== method) {
           sendJson(res, 405, { error: 'method not allowed' }, { allow: method, connection: 'close' }); return
+        }
+        if (service === undefined || disposed) {
+          sendJson(res, 503, { ok: false, service: 'dsh-swarm-orchestrator', version: PLUGIN_VERSION, error: unavailable }); return
         }
         switch (pathname) {
           case '/swarm/health':
@@ -334,10 +353,14 @@ export function registerSwarmRoutes(ctx: Context, service: SwarmService): (() =>
           }
           case '/swarm/events':
             if (streams.size >= ROUTE_LIMITS.streams) { sendJson(res, 429, { error: 'too many event streams' }, { 'retry-after': '15' }); return }
-            openBoardStream(req, res, service, streams); return
-          case '/swarm/action':
+            openBoardStream(req, res, service, streams, peerSignal); return
+          case '/swarm/action': {
             requireJson(req)
-            sendJson(res, 200, performAction(service, await readJsonBody(req), actorId)); return
+            const body = await readJsonBody(req)
+            if (disposed) throw new HttpError(503, 'Swarm has reloaded. Refresh before trying again.')
+            if (peerSignal?.aborted) throw new HttpError(403, 'host owner access has ended')
+            sendJson(res, 200, performAction(service, body, actorId)); return
+          }
         }
       } catch (error) {
         sendJson(res, error instanceof HttpError ? error.status : error instanceof Error && /stale or missing task observation/.test(error.message) ? 409 : 400, {
@@ -346,7 +369,6 @@ export function registerSwarmRoutes(ctx: Context, service: SwarmService): (() =>
       }
     },
   })
-  let disposed = false
   return () => {
     if (disposed) return
     disposed = true

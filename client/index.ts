@@ -47,6 +47,7 @@ export function apply(ctx: ClientContext): (() => void) | void {
     }
   }
 
+  let models: RemoteLike['models']
   // Defensive baseline, always installed FIRST: resolve lazily at fetch time.
   // Every access is guarded — an undeclared service access throws on cordis,
   // and an escaping throw would break the catalog fetch; degrade to undefined.
@@ -59,7 +60,7 @@ export function apply(ctx: ClientContext): (() => void) | void {
     try {
       remote = (ctx as unknown as { remote?: unknown }).remote as RemoteLike | undefined
     } catch { remote = undefined }
-    return { api, remote }
+    return { api, remote, models }
   })
 
   // Localization best-effort at apply time; the scoped callback below re-wires
@@ -71,6 +72,19 @@ export function apply(ctx: ClientContext): (() => void) | void {
   } catch { locale = undefined }
   initLocale(locale)
   setLocaleService(locale)
+
+  // Each Cordis scope may access only its declared RPC namespaces. The current
+  // composer catalog can become available independently of the older faces.
+  try {
+    type ModelsScope = { remote: { models: NonNullable<RemoteLike['models']> }; effect(fn: () => () => void): void }
+    (ctx as unknown as { inject?: (names: string[], cb: (scope: ModelsScope) => void) => void }).inject?.(
+      ['remote', 'remote.models'], (scope) => {
+        const current = scope.remote.models
+        models = current
+        scope.effect(() => () => { if (models === current) models = undefined })
+      },
+    )
+  } catch { /* hosts without a scoped models service use the older catalog faces */ }
 
   // Upgrade wiring: a dynamically scoped inject that fires once the host
   // provides every optional face, replacing the guarded getters above with
@@ -91,6 +105,7 @@ export function apply(ctx: ClientContext): (() => void) | void {
         setFacesGetter(() => ({
           api: services.connection?.api as LegacyApiLike | undefined,
           remote: services.remote as RemoteLike | undefined,
+          models,
         }))
       },
     )

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { boardStore, type BoardActionBody, type Board, type BoardRun, type BoardRunState, type BoardSyncState, type BoardTask } from './board-store'
+import { boardStore, swarmPath, type BoardActionBody, type Board, type BoardRun, type BoardRunState, type BoardSyncState, type BoardTask } from './board-store'
 import { DutyTableEditor } from './DutyTableEditor'
 import { FlowChart } from './FlowChart'
 import { RuntimeSettings } from './RuntimeSettings'
@@ -115,7 +115,7 @@ export function SwarmTab({ sessionId, initialBoard, initialView, initialSelected
     const request = workspaceOwner.begin()
     setWorkspace({ sessionId, cwd: null, loading: !!sessionId, error: null })
     if (!sessionId) return () => { workspaceOwner.cancel() }
-    void fetch(`/swarm/workspace?session=${encodeURIComponent(sessionId)}`, { signal: request.signal, cache: 'no-store' })
+    void fetch(`${swarmPath('workspace')}?session=${encodeURIComponent(sessionId)}`, { signal: request.signal, cache: 'no-store' })
       .then(async (response) => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
         return response.json() as Promise<{ cwd?: string; unresolvable?: boolean }>

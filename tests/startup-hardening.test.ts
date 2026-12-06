@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { zstdCompressSync } from 'node:zlib'
+import { randomBytes } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -14,9 +16,26 @@ afterEach(() => {
     rmSync(dir, { recursive: true, force: true })
   }
   vi.restoreAllMocks()
+  vi.unstubAllEnvs()
 })
 
 describe('service startup publication', () => {
+  it.each(['session.v4.jsonl.zstd', 'session.v3.jsonl.zstd', 'session.jsonl.zstd'])('resolves an idle workspace from %s with a separate swarm storage directory', async filename => {
+    const dir = mkdtempSync(join(tmpdir(), 'swarm-startup-hardening-'))
+    dirs.push(dir)
+    vi.stubEnv('DSH_HOME', dir)
+    const session = join(dir, 'sessions', 'workspace-group', 'chat-1')
+    mkdirSync(session, { recursive: true })
+    writeFileSync(join(session, filename), Buffer.concat([
+      zstdCompressSync(Buffer.from(JSON.stringify({ type: 'session', id: 'chat-1', cwd: dir }) + '\n')),
+      zstdCompressSync(randomBytes(128 * 1024)),
+    ]))
+    const ctx = new Context()
+    contexts.push(ctx)
+    await ctx.plugin(swarmPlugin, { storageDir: join(dir, 'custom-store') })
+    expect(ctx.get('swarm')?.resolveSessionWorkspace('chat-1')).toBe(dir)
+  })
+
   it.each(['events.jsonl', 'runtime.json', 'duty-table.json'])('does not publish a half-initialized service when %s is refused', async (file) => {
     const dir = mkdtempSync(join(tmpdir(), 'swarm-startup-hardening-'))
     dirs.push(dir)

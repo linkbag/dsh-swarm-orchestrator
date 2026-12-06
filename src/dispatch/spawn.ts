@@ -21,6 +21,7 @@ export interface PromptContext {
 
 /** The prompt every task agent receives: role framing + task + report contract. */
 export function buildTaskPrompt(run: Run, task: Task, role: RoleConfig, context: PromptContext = {}): string {
+  const readOnly = run.dispatch?.authority?.sandbox.mode === 'read-only'
   return [
     `# Swarm task: ${task.subject}`,
     '',
@@ -41,7 +42,7 @@ export function buildTaskPrompt(run: Run, task: Task, role: RoleConfig, context:
           '## Workspace root (all relative paths resolve here)',
           `\`${context.workspace}\``,
           '',
-          `Every relative path in this brief — your evidence contract, your write scope, \`${taskReportRelPath(task.id, run.id, task.attemptId)}\` — is resolved against that directory by the dispatcher. If the brief names any other directory, write there too only if you ALSO satisfy the contract at the workspace root.`,
+          'The dispatcher resolves relative paths against this workspace. Stay inside the captured permissions and declared task scope.',
           '',
         ]
       : []),
@@ -51,7 +52,7 @@ export function buildTaskPrompt(run: Run, task: Task, role: RoleConfig, context:
     task.description,
     '',
     task.blockedBy !== undefined && task.blockedBy.length > 0
-      ? `Depends on completed tasks: ${task.blockedBy.join(', ')} (their outputs are already in the workspace).`
+      ? `Depends on completed tasks: ${task.blockedBy.join(', ')}. Check the prerequisite handoffs below.`
       : 'This task has no dependencies; other tasks run in parallel — never touch their scope.',
     '',
     ...(task.writes !== undefined && task.writes.length > 0
@@ -112,18 +113,20 @@ export function buildTaskPrompt(run: Run, task: Task, role: RoleConfig, context:
     '- Post a `swarm_report` progress note at least every ~10 minutes or at each milestone, prefixed `progress:`, `blocker:`, or `done:`.',
     '- Finish with a concise final summary: what changed, where, and how it was verified.',
     '',
-    '## Mandatory final action — write your task report (J10)',
-    `As the LAST thing you do, write \`${taskReportRelPath(task.id, run.id, task.attemptId)}\` (relative to the workspace) containing JSON:`,
-    '```json',
-    JSON.stringify({ runId: run.id, taskId: task.id, attemptId: task.attemptId, status: 'completed', summary: '<what changed and how you verified it>' }),
-    '```',
-    'Write it only when the work is genuinely done and verified. This report is a recovery hint,',
-    'not proof: the dispatcher still enforces evidence and review gates. If you cannot finish, do not write it.',
-    ...(context.evidence !== undefined
-      ? ['Before writing it, run every command in your evidence contract and confirm each exits 0 — the dispatcher re-runs them, and one that fails stops the run for a human.']
-      : []),
-    'This exists because a host restart can kill you between finishing the work and being recorded:',
-    'the report is what preserves the finished work instead of discarding it.',
+    ...(readOnly ? ['The workspace is read-only. Return your verified result in the final response. Omit the on-disk task report.'] : [
+      '## Mandatory final action — write your task report (J10)',
+      `As the LAST thing you do, write \`${taskReportRelPath(task.id, run.id, task.attemptId)}\` (relative to the workspace) containing JSON:`,
+      '```json',
+      JSON.stringify({ runId: run.id, taskId: task.id, attemptId: task.attemptId, status: 'completed', summary: '<what changed and how you verified it>' }),
+      '```',
+      'Write it only when the work is genuinely done and verified. This report is a recovery hint,',
+      'not proof: the dispatcher still enforces evidence and review gates. If you cannot finish, do not write it.',
+      ...(context.evidence !== undefined
+        ? ['Before writing it, run every command in your evidence contract and confirm each exits 0 — the dispatcher re-runs them, and one that fails stops the run for a human.']
+        : []),
+      'This exists because a host restart can kill you between finishing the work and being recorded:',
+      'the report is what preserves the finished work instead of discarding it.',
+    ]),
   ].join('\n')
 }
 
@@ -264,10 +267,11 @@ export interface SpawnDeps {
     signal: AbortSignal
     agentOptions?: { provider?: string; model?: string; maxTokens?: number; reasoningEffort?: string }
     persona?: string
+    agentPreset?: string
     toolFilter?: { deny?: string[]; allow?: string[] }
     maxDepth?: number
     evidenceWarnings?: string[]
-  }): Promise<{
+  }, reserve?: (childId: string) => void): Promise<{
     id: string
     result: Promise<{
       output: Array<{ type: string; text?: string }>
@@ -321,6 +325,7 @@ export async function spawnTaskAgent(
     /** Check the actual provider/model pair, including fallback candidates and ladder rungs. */
     preflightEffort?: (candidate: { provider: string; model: string }, effort: string | undefined) => string | undefined
     onCandidateStarted?: (childSessionId: string, candidate: { provider: string; model: string }, effort: string | undefined) => void
+    onReserved?: (childSessionId: string, effort: string | undefined) => void
     onFallback?: (failed: { provider: string; model: string }, next: { provider: string; model: string } | undefined) => void
     onStarted?: (childSessionId: string) => void
     onSettled?: (childSessionId: string) => void
@@ -384,6 +389,7 @@ export async function spawnTaskAgent(
         ...(pin !== undefined ? { reasoningEffort: pin } : {}),
       }
       let run
+      let reserved: string | undefined
       try {
         run = await deps.start({
           label: `swarm:${opts.task.id}`,
@@ -402,9 +408,14 @@ export async function spawnTaskAgent(
           ...(opts.maxDepth !== undefined ? { maxDepth: opts.maxDepth } : {}),
           ...(agentOptions !== undefined ? { agentOptions } : {}),
           ...(opts.role.persona !== undefined ? { persona: opts.role.persona } : {}),
+          ...(opts.role.agentPreset !== undefined ? { agentPreset: opts.role.agentPreset } : {}),
           ...(opts.toolFilter !== undefined ? { toolFilter: opts.toolFilter } : {}),
+        }, id => {
+          reserved = id
+          opts.onReserved?.(id, pin)
         })
       } catch (err) {
+        if (reserved !== undefined) opts.onSettled?.(reserved)
         lastReason = String(err instanceof Error ? err.message : err)
         const failure = structuredFailure(err)
         if (failure !== undefined && ['permanent', 'quota', 'cancelled', 'effort'].includes(failure.kind)) return { ok: false, reason: lastReason, failure }

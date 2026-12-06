@@ -39,6 +39,9 @@ interface SessionCatalogValue { groups?: SessionCatalogGroup[] }
  * `credentials/reference-updated`) that fire when any of that changes.
  */
 export interface RemoteLike {
+  models?: {
+    catalog(): Promise<RemoteReply<SessionCatalogValue>>
+  }
   session?: {
     modelCatalog(): Promise<RemoteReply<SessionCatalogValue>>
   }
@@ -59,7 +62,7 @@ export interface LegacyApiLike {
 }
 
 /** Both faces, as visible from the client context. Either may be absent. */
-export interface CatalogFaces { remote?: RemoteLike; api?: LegacyApiLike }
+export interface CatalogFaces { remote?: RemoteLike; api?: LegacyApiLike; models?: RemoteLike['models'] }
 
 let getFaces: () => CatalogFaces = () => ({})
 
@@ -71,13 +74,15 @@ export function setFacesGetter(getter: () => CatalogFaces): void {
 export async function fetchModelCatalog(): Promise<ModelCatalog> {
   const faces = getFaces()
   const remote = faces?.remote
-  // 1. The Host-generation session catalog — the composer's own source, so it
-  //    covers every configured provider (zai, DeepSeek, …) uniformly.
-  if (typeof remote?.session?.modelCatalog === 'function') {
-    try {
-      return await fromSessionCatalog(remote)
-    } catch { /* a refused session catalog falls through to the llm face */ }
-  }
+  // DSH moved the composer's complete catalog from session.modelCatalog to
+  // models.catalog. Per-adapter discovery can omit configured local routes.
+  try {
+    const models = faces.models ?? remote?.models
+    if (typeof models?.catalog === 'function') return fromCatalogReply(await models.catalog())
+  } catch { /* older or unavailable host namespace */ }
+  try {
+    if (typeof remote?.session?.modelCatalog === 'function') return fromCatalogReply(await remote.session.modelCatalog())
+  } catch { /* fall back to the registered LLM providers */ }
   // 2. The llm Remote face: registered routes + per-provider adapter discovery.
   if (remote?.llm !== undefined) return fromRemoteLlm(remote)
   // 3. ≤0.1.5: the legacy `connection.api` wire face.
@@ -85,8 +90,7 @@ export async function fetchModelCatalog(): Promise<ModelCatalog> {
   throw new Error('host connection unavailable (no ctx.remote face and no legacy connection.api — is the plugin older than the host?)')
 }
 
-async function fromSessionCatalog(remote: RemoteLike): Promise<ModelCatalog> {
-  const reply = await remote.session!.modelCatalog()
+function fromCatalogReply(reply: RemoteReply<SessionCatalogValue>): ModelCatalog {
   if (!reply.ok) {
     const code = reply.error?.code !== undefined ? `${reply.error.code}: ` : ''
     throw new Error(`${code}${reply.error?.message ?? 'session model catalog failed'}`)

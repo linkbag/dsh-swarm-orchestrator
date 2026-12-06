@@ -12,6 +12,8 @@ export interface ModelRef {
 
 /** A role in the duty table (architect / builder / reviewer / integrator, or custom). */
 export interface RoleConfig {
+  /** Current DSH spawn composition. Omission inherits the dispatcher's preset. */
+  agentPreset?: string
   id: RoleId
   label: string
   description: string

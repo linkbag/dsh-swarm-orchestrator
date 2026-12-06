@@ -1625,7 +1625,8 @@ describe('swarm service (integration, fake subagents)', () => {
     const tasks = service.snapshot().tasks.filter((t) => t.runId === result.runId)
     const arch = tasks.find((t) => t.id === 'architect-review')!
     expect(arch.role).toBe('architect')
-    expect((arch.evidence?.files ?? [])[0]).toMatch(/^PLAN-run-.+\.md$/)
+    expect(arch.evidence?.files).toEqual([`PLAN-${result.runId}.md`])
+    expect(service.snapshot().runs.find(r => r.id === result.runId)?.planPath).toBe(`PLAN-${result.runId}.md`)
     expect(arch.description).toContain('injection demo')
     expect(arch.description).toContain('REVIEW and REFINE')
     // every dispatched task is gated behind the review, original edges preserved

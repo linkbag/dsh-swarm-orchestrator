@@ -37,7 +37,7 @@ export function defaultDutyTable(): DutyTable {
 
 const ROLE_KEYS = [
   'id', 'label', 'description', 'provider', 'model', 'maxTokens', 'reasoningEffort',
-  'effortFallbacks', 'toolFilter', 'maxConcurrent', 'spawnTimeoutSeconds', 'fallbacks', 'persona',
+  'effortFallbacks', 'toolFilter', 'maxConcurrent', 'spawnTimeoutSeconds', 'fallbacks', 'persona', 'agentPreset',
 ]
 const SAFE_ROLE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
 const RESERVED_IDS = new Set(['__proto__', 'constructor', 'prototype'])
@@ -97,6 +97,7 @@ export function validateDutyTable(value: unknown): DutyTable {
     if ((role.provider?.trim().length ?? 0) > 0 !== ((role.model?.trim().length ?? 0) > 0)) {
       throw new Error(`role ${id} provider and model must both be pinned or both inherit`)
     }
+    if (input.agentPreset !== undefined) role.agentPreset = text(input.agentPreset, `role ${id} agentPreset`, 128, true)
     if (input.maxTokens !== undefined) {
       if (typeof input.maxTokens !== 'number' || !Number.isSafeInteger(input.maxTokens) || input.maxTokens < 1 || input.maxTokens > 262144) {
         throw new Error(`role ${id} maxTokens must be an integer from 1 to 262144`)

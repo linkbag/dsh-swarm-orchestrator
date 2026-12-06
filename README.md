@@ -12,6 +12,33 @@ It has already shipped real work: the first production run reverse-engineered a 
 
 ## At a glance
 
+### Current DSH and local Ollama models
+
+Version 0.6.35 supports the managed subagent API in DSH 0.2.2-rc.5 and 0.2.3-alpha.4. Swarm uses the Host's authenticated owner connection and inherits the dispatching session's permissions. A role may select a named DSH agent preset in the Roster. On these hosts, put tool restrictions in that preset. A role with a legacy `toolFilter` will stop before dispatch until the operator migrates its restrictions. Its persona text is included in the child's task instructions.
+
+To use Ollama on the same machine, add its route to the web profile's `llm-pi-ai` provider map. Keep all existing provider entries. Use a model ID returned by your own `ollama list` and match the context window to its deployment.
+
+```yaml
+- id: llm-pi-ai
+  config:
+    providers:
+      ollama:
+        displayName: Ollama (local)
+        api: openai-completions
+        baseURL: http://127.0.0.1:11434/v1
+        headers:
+          Authorization: Bearer ollama-local
+        models:
+          - id: qwen4:laptop
+            name: Qwen4 Laptop
+            contextWindow: 8192
+            maxTokens: 2048
+```
+
+The loopback Ollama server accepts this placeholder header. In **Swarm → Roster**, choose **Qwen4 Laptop (Ollama (local))** for the desired role and save the duty table. To keep its model calls local, use local routes for every participating role and fallback, including reviewers.
+
+If Swarm returns HTTP 503 with a storage-lock message, inspect the DSH startup log and follow the event-store recovery procedure below. The plugin keeps the journal intact while another writer may own it.
+
 **dsh-swarm-orchestrator** turns one goal into a supervised agent team inside DeepSeek Harness: an architect reviews your plan into `PLAN.md`, parallel builders execute it as a task DAG, reviewers gate quality, an integrator ships. Every role runs a model you pin from your live catalog, every deliverable can be machine-verified, and the whole pipeline is visible on a live kanban + flow chart.
 
 ```text
@@ -148,7 +175,7 @@ A **Swarm** tab lives next to Chat in the web GUI, in three views:
 
 - **Board** — runs on the left, task columns (Queued / Running / Done / Failed) front and center. Click a task for its full brief, model, attempt count, interim agent notes, reviewer feedback, and retry. Completed runs fold into a report with per-task summaries and fallback/retry/review stats.
 - **Flow** — the task DAG as a living flow chart: the scheduler at the top, tasks fanned out into parallel waves (same wave = runs concurrently), dependency arrows turning green as blockers complete, reviewer and write-scope hints on each node, all converging into the run report. You can see at a glance what ran in parallel, what ran in sequence, and exactly how far the run has gotten.
-- **Roster** — the duty-table editor: per-role model pickers fed by your live catalog, fallback-chain ordering, effort ladder, concurrency caps, per-role spawn timeouts, tool filters, personas, custom roles, and an override lock for "hands off my table". The pickers list only providers you have configured in DSH (with API keys) and follow changes automatically — DSH 0.1.6+ required.
+- **Roster** — the duty-table editor: per-role model pickers fed by your live catalog, fallback-chain ordering, effort ladder, concurrency caps, per-role spawn timeouts, tool filters, personas, custom roles, and an override lock for "hands off my table". The pickers list only providers you have configured in DSH, including local providers and follow changes automatically — DSH 0.1.6+ required.
 - **Everywhere else** — a 🐝 status button in every session header, a small badge for active runs, and a live progress card right in chat where the run was dispatched.
 - **Workspace-aware** — each chat's Swarm tab shows the runs for that chat's workspace; an **All** switch reveals every run on the machine. The roster stays global (one table, all workspaces).
 - **Language** — the Swarm UI follows the DSH language preference (Settings → General → Language) automatically: English and 简体中文 ship in the box, switching re-renders in place.
@@ -205,7 +232,7 @@ Optional, per role (all have sane defaults):
 - **Effort + effort ladder** — the role's pinned reasoning effort; rungs advance per attempt and always end unpinned, and a level a model's declared map excludes is stripped before spawning.
 - **Concurrency cap** — limit simultaneous agents of this role.
 - **Spawn timeout** — per-role override of the no-progress window that reclaims a silent child.
-- **Tool filter** — deny specific tools to this role's agents (e.g. a read-only reviewer).
+- **Agent preset and tool filter** — select a DSH preset for role-specific tools on current hosts. Earlier hosts support inline allow and deny lists.
 - **Persona** — the role's standing instructions.
 
 Missing a model? Add the provider in DSH **Settings → Models** first, then hit **refresh catalog** in the Roster.
@@ -328,7 +355,7 @@ Written plainly, because a limit you discover in production costs far more than 
 
 ## Status
 
-**0.6.34 localizes the built-in Roster role names and aligns runtime tuning; 0.6.33's reviewed hardening plan (S0–S7), 0.6.32's status-aware notices and 0.6.31's lifecycle hardening and readable Flow remain.** Type checking, the host/client build, the content receipt/compiled-export verification, and the offline suite pass — **1,009 tests across 39 files** — covering dispatch, authority, admission, persistence, lifecycle, recovery, routing, review gates, notifications, transport, settings and client rendering, plus the new policy/artifact, replay, ownership, ledger, coordination and roster-UI suites. Tests use fake subagents and owned temporary storage; deployment suites are excluded unless explicit fixtures are exported. Historical headless Chrome Flow checks are not validation of this release against the operator's authenticated GUI. No host reload, frozen research rerun, clinical admission or production mutation is claimed.
+Version 0.6.35 was exercised against DSH 0.2.2-rc.5 and 0.2.3-alpha.4 with a local Ollama model. Authenticated dashboard checks cover the board, workspace lookup and event stream. In isolated profiles, a restricted Qwen4 child completed the assigned task and its model requests appeared in the run ledger. The offline suite covers scheduling, recovery, cancellation, review gates, storage ownership, authenticated routes and the model catalog.
 
 ## License
 

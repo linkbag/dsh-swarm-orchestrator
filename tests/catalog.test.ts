@@ -80,6 +80,25 @@ describe('model catalog wire faces', () => {
     expect(catalog.models.some((m) => m.provider === 'openrouter')).toBe(false)
   })
 
+  it('reads configured local tags from the current composer catalog before adapter discovery', async () => {
+    use({ remote: { models: { catalog: async () => ({ ok: true, value: { groups: [
+      { id: 'ollama', name: 'Ollama (local)', models: [{ id: 'qwen4:laptop', name: 'Qwen4 Laptop' }] },
+    ] } }) }, llm: remoteFace.llm } })
+    const catalog = await fetchModelCatalog()
+    expect(catalog.models).toEqual([{ provider: 'ollama', id: 'qwen4:laptop', name: 'Qwen4 Laptop' }])
+  })
+
+  it('uses the independently injected catalog when Cordis restricts the legacy scope', async () => {
+    use({
+      models: { catalog: async () => ({ ok: true, value: { groups: [
+        { id: 'ollama', models: [{ id: 'qwen4:laptop' }] },
+      ] } }) },
+      remote: { ...remoteFace, get models(): never { throw new Error('undeclared service') } },
+    })
+    const catalog = await fetchModelCatalog()
+    expect(catalog.models.map((model) => model.id)).toEqual(['qwen4:laptop'])
+  })
+
   it('uses the Host session catalog when present — DeepSeek models included', async () => {
     // The regression: discovery answers only for adapters that register it
     // (llm-pi-ai), so DeepSeek models were missing even though the provider is

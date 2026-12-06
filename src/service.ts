@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { isAbsolute, join, relative, sep } from 'node:path'
 import { zstdDecompressSync } from 'node:zlib'
 import { boundContextSummary, createUserMessage, type ContextFormed } from '@deepseek-ai/dsh-llm'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -20,6 +20,7 @@ import { RuntimeStore } from './domain/runtime-store.js'
 import { RUNTIME_LIMITS, validateRuntimeInteger } from './domain/limits.js'
 import { fold, isAccepted, isReady, newState, taskKeyOf, type SwarmState } from './domain/projection.js'
 import { DEFAULT_POLICY, taskPolicy, validatePolicy } from './policy.js'
+import { startHostChild, type HostSubagents } from './dispatch/host.js'
 import { checkArtifacts } from './artifacts.js'
 import { meaningfulEvent, validateWaitOptions, type WaitOptions } from './wait.js'
 import { classifyLlmFailure, type ClassifiedFailure } from './failures.js'
@@ -246,18 +247,20 @@ function normalizePath(p: string): string {
  * first zstd frame is the header event itself, so decode exactly that frame.
  */
 function decodeSessionHeaderCwd(logPath: string): string | undefined {
+  let fd: number | undefined
   try {
-    const buf = readFileSync(logPath)
-    const magic = Buffer.from([0x28, 0xb5, 0x2f, 0xfd])
-    const start = buf.indexOf(magic)
-    if (start === -1) return undefined
-    let end = buf.indexOf(magic, start + 1)
-    if (end === -1) end = buf.length
-    const text = zstdDecompressSync(buf.subarray(start, end)).toString('utf8')
+    // DSH stores the session header in the first zstd frame. A workspace lookup
+    // should never load the rest of a long conversation into the host heap.
+    fd = openSync(logPath, 'r')
+    const buf = Buffer.alloc(64 * 1024)
+    const count = readSync(fd, buf, 0, buf.length, 0)
+    const text = zstdDecompressSync(buf.subarray(0, count), { maxOutputLength: buf.length }).toString('utf8')
     const header = JSON.parse(text.split('\n')[0]) as { cwd?: unknown }
     return typeof header.cwd === 'string' && header.cwd.length > 0 ? header.cwd : undefined
   } catch {
     return undefined
+  } finally {
+    if (fd !== undefined) closeSync(fd)
   }
 }
 
@@ -314,7 +317,7 @@ interface PresetsLike {
  * the dispatching agent's proposal verbatim and reviews/refines it — never
  * replaces it — with PLAN.md as the enforced artifact.
  */
-function architectReviewPrompt(title: string, spec: string, tasks: TaskSpec[], planFile: string): string {
+function architectReviewPrompt(title: string, spec: string, tasks: TaskSpec[], planFile?: string): string {
   const proposal = [
     `Title: ${title}`,
     `Objective: ${spec}`,
@@ -332,8 +335,12 @@ function architectReviewPrompt(title: string, spec: string, tasks: TaskSpec[], p
     '1. Deep-research the proposal against the actual repository: verify every assumption (files, dependencies, build setup, existing code) before trusting it.',
     '2. Check interdependencies: every blockedBy must be real, and anything that runs in parallel must be safe to run concurrently — no shared files without narrower write scopes.',
     '3. If the proposal splits parallel workstreams across separate runs, consolidate them into ONE task DAG in your plan.',
-    `4. Write the refined plan to ${planFile} in the workspace root: final task-by-task plan with per-task write scopes, verification steps, flagged risks, and explicit deviations from the proposal.`,
-    `5. ${planFile} must exist and be non-empty before you finish — the evidence contract enforces it. (Use this exact filename; other runs in the same workspace have their own plan files.)`,
+    ...(planFile === undefined
+      ? ['4. Return a concise refined plan in your final response. Downstream tasks receive that summary as a prerequisite handoff.']
+      : [
+          `4. Write the refined plan to ${planFile} in the workspace root. Include per-task write scopes, verification steps, risks and deviations from the proposal.`,
+          `5. Verify that ${planFile} exists and is non-empty before finishing.`,
+        ]),
   ].join('\n')
 }
 
@@ -699,7 +706,8 @@ export class SwarmService extends Service {
   private writeDependencyBoard(runId: string): void {
     const state = this.view()
     const run = state.runs.get(runId)
-    if (run === undefined || run.dispatch?.cwd === undefined) return
+    if (run === undefined || run.dispatch?.cwd === undefined || !validAuthority(run.dispatch.authority)
+      || run.dispatch.authority.sandbox.mode === 'read-only') return
     const tasks = run.taskIds
       .map((id) => state.tasks.get(`${runId}/${id}`))
       .filter((t): t is Task => t !== undefined)
@@ -713,9 +721,18 @@ export class SwarmService extends Service {
       lines.push(`| ${task.id} | ${task.role} | ${task.status} | ${task.attempts} | ${deps} | ${head} |`)
     }
     try {
-      const dir = join(run.dispatch.cwd, '.dsh-swarm')
+      const workspace = realpathSync(run.dispatch.cwd)
+      const offset = relative(realpathSync(run.dispatch.authority.sandbox.workspaceRoot), workspace)
+      if (isAbsolute(offset) || offset === '..' || offset.startsWith('..' + sep) || !/^[\w-]+$/.test(runId)) return
+      const dir = join(workspace, '.dsh-swarm')
       mkdirSync(dir, { recursive: true })
-      writeFileSync(join(dir, `dependency-board-${runId}.md`), lines.join('\n') + '\n', 'utf8')
+      if (lstatSync(dir).isSymbolicLink() || relative(dir, realpathSync(dir)) !== '') return
+      const target = join(dir, `dependency-board-${runId}.md`)
+      const entry = lstatSync(target, { throwIfNoEntry: false })
+      if (entry !== undefined && (!entry.isFile() || entry.nlink !== 1)) return
+      const temp = join(dir, `.dependency-board-${randomUUID()}.tmp`)
+      writeFileSync(temp, lines.join('\n') + '\n', { flag: 'wx', mode: 0o600 })
+      try { renameSync(temp, target) } finally { if (existsSync(temp)) unlinkSync(temp) }
     } catch (err) {
       this.ctx.logger('swarm').warn('dependency board write failed for %s: %s', runId, String(err))
     }
@@ -877,6 +894,7 @@ export class SwarmService extends Service {
     // gated behind it. Injection can never throw: a duty table without the
     // architect role or a DAG that fails validation degrades to a notice.
     const wantsReview = input.architectReview ?? this.swarmConfig.requireArchitectReview
+    const runId = `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
     let effectiveTasks = tasks
     let reviewPlanFile: string | undefined
     if (wantsReview && !tasks.some((t) => t.role === 'architect')) {
@@ -886,15 +904,14 @@ export class SwarmService extends Service {
       for (let n = 2; tasks.some((t) => t.id === reviewId); n += 1) reviewId = `architect-review-${n}`
       // Run-specific plan file: parallel runs in the same workspace each get
       // their own plan artifact instead of overwriting each other's PLAN.md.
-      const preRunId = `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
-      reviewPlanFile = `PLAN-${preRunId}.md`
+      const planFile = captured.authority.sandbox.mode === 'read-only' ? undefined : `PLAN-${runId}.md`
       const injectedDag: TaskSpec[] = [
         {
           id: reviewId,
           subject: 'Review and refine the proposed plan',
-          description: architectReviewPrompt(input.title, input.spec, tasks, reviewPlanFile),
+          description: architectReviewPrompt(input.title, input.spec, tasks, planFile),
           role: 'architect',
-          evidence: { files: [reviewPlanFile] },
+          ...(planFile === undefined ? {} : { evidence: { files: [planFile] } }),
         },
         ...tasks.map((t) => ({ ...t, blockedBy: [reviewId, ...(t.blockedBy ?? [])] })),
       ]
@@ -902,6 +919,7 @@ export class SwarmService extends Service {
       const injectedValid = validateDag(injectedDag).valid
       if (injectedKnown && injectedValid) {
         effectiveTasks = injectedDag
+        reviewPlanFile = planFile
       } else {
         notices.push(`architect review skipped (${injectedKnown ? 'injected DAG failed validation' : 'the duty table has no architect role'})`)
       }
@@ -910,7 +928,6 @@ export class SwarmService extends Service {
     const writeWarnings = this.writeOverlapWarnings(effectiveTasks)
     const allWarnings = [...notices, ...writeWarnings]
 
-    const runId = `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
     this.events.append('run/created', {
       runId,
       data: {
@@ -919,6 +936,7 @@ export class SwarmService extends Service {
         tasks: effectiveTasks,
         dispatch: captured,
         policy: acceptancePolicy,
+        ...(reviewPlanFile === undefined ? {} : { planPath: reviewPlanFile }),
         ...(input.budget !== undefined ? { budget: input.budget } : {}),
       },
     })
@@ -1152,7 +1170,7 @@ export class SwarmService extends Service {
    * Undefined = unresolvable (the caller falls back to the unfiltered view).
    */
   resolveSessionWorkspace(sessionId: string): string | undefined {
-    if (sessionId.length === 0) return undefined
+    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(sessionId)) return undefined
     try {
       const agents = this.ctx.get('agents') as AgentsLike | undefined
       const live = typeof agents?.get === 'function' ? agents.get(sessionId) : undefined
@@ -1160,13 +1178,13 @@ export class SwarmService extends Service {
       if (typeof liveCwd === 'string' && liveCwd.length > 0) return liveCwd
     } catch { /* live lookup unavailable — fall through to the durable header */ }
     try {
-      // $DSH_HOME/sessions/<workspace-dir>/<sessionId>/session.jsonl.zstd
-      const sessionsRoot = join(dirname(dirname(this.swarmConfig.storageDir)), 'sessions')
+      const sessionsRoot = join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'sessions')
       for (const entry of readdirSync(sessionsRoot, { withFileTypes: true })) {
         if (!entry.isDirectory()) continue
-        const logPath = join(sessionsRoot, entry.name, sessionId, 'session.jsonl.zstd')
-        if (!existsSync(logPath)) continue
-        return decodeSessionHeaderCwd(logPath)
+        for (const filename of ['session.v4.jsonl.zstd', 'session.v3.jsonl.zstd', 'session.jsonl.zstd']) {
+          const logPath = join(sessionsRoot, entry.name, sessionId, filename)
+          if (existsSync(logPath)) return decodeSessionHeaderCwd(logPath)
+        }
       }
     } catch { /* best effort */ }
     return undefined
@@ -2328,7 +2346,13 @@ export class SwarmService extends Service {
         legacyEffortHeuristic: run.policy === undefined,
         failureForChild: (id) => this.childFailures.get(id),
         preflightEffort: (candidate, pin) => this.preflightEffort(task.role, [candidate], pin).effort,
-        dependencyHandoffs: this.dependencyHandoffs(run, currentTask), planPath: run.planPath,
+        onReserved: (id, pin) => {
+          if (!this.currentFlight(runId, task.id, flight)) throw new Error('task was cancelled before activation')
+          flight.childSessionId = id
+          this.trackChildSession(id, key, pin, attemptId)
+        },
+        dependencyHandoffs: this.dependencyHandoffs(run, currentTask),
+        planPath: currentTask.blockedBy?.length ? run.planPath : undefined,
         onFallback: (failed, next) => {
           if (this.currentFlight(runId, task.id, flight)) this.events.append('task/model-fallback', { runId, taskId: task.id, data: d({ from: failed.provider + '/' + failed.model, ...(next === undefined ? {} : next), reason: 'unavailable' }) })
         },
@@ -2489,6 +2513,11 @@ export class SwarmService extends Service {
         legacyEffortHeuristic: run.policy === undefined,
         failureForChild: (id) => this.childFailures.get(id),
         preflightEffort: (candidate, pin) => this.preflightEffort('review ' + roleId, [candidate], pin).effort,
+        onReserved: (id, pin) => {
+          if (!current()) throw new Error('review was cancelled before activation')
+          flight.childSessionId = id
+          this.trackChildSession(id, key, pin, attemptId)
+        },
         onCandidateStarted: (id, candidate, pin) => {
           if (!current()) return
           flight.childSessionId = id
@@ -2705,11 +2734,7 @@ export class SwarmService extends Service {
    */
   private spawnDeps(): SpawnDeps {
     return {
-      start: (request) => {
-        const subagents = this.ctx.get('subagents') as { start(provider: string, request: unknown): unknown } | undefined
-        if (subagents === undefined) throw new Error('subagents service unavailable in this host (spawn provider not mounted?)')
-        return subagents.start('spawn', request as never) as never
-      },
+      start: (request, reserve) => startHostChild(this.ctx.get('subagents') as HostSubagents | undefined, request, reserve),
     }
   }
 }

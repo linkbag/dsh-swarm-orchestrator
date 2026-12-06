@@ -148,13 +148,13 @@ export function handleSwarmCommand(service: SwarmCommandService, rawInput: strin
             {
               id: 'plan',
               subject: 'Plan the goal',
-              description: 'Decompose the goal into a concrete implementation plan and write it to PLAN.md in the workspace: phases, files each phase owns, verification steps, and the integration order. Plan only — write no product code.',
+              description: 'Plan the phases, their scope, verification steps and integration order. Summarize the plan for the next task. When workspace writes are permitted, also save it to PLAN.md.',
               role: 'architect',
             },
             {
               id: 'execute',
               subject: 'Execute the plan',
-              description: 'Read PLAN.md in the workspace and execute it end-to-end: implement every phase, run the verifications PLAN.md names, fix what fails, and finish with a summary of what was built and how it was verified.',
+              description: 'Use the architect’s prerequisite handoff and its PLAN.md if written. Execute the plan within the session permissions, verify the outcome and summarize the result.',
               role: 'builder',
               blockedBy: ['plan'],
             },

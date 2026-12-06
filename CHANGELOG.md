@@ -2,6 +2,14 @@
 
 Notable changes to `dsh-swarm-orchestrator`. Versions follow the npm package.
 
+## 0.6.35 — current DSH, local models and orchestration recovery
+
+- Support carrier-admitted and Connection-admitted HTTP requests, browser mount prefixes and stored V3, V4 and earlier session headers. An authenticated owner receives a diagnostic when startup cannot open the journal.
+- Use DSH managed activations for builders and reviewers. Reserve each child identity before the first model call, preserve the selected model tag and cancel the exact activation. Keep the older spawn API for earlier hosts.
+- Support DSH presets per role and refuse legacy tool restrictions that the active API cannot enforce. Read-only runs pass the architect plan and task summaries through prerequisite handoffs. Writable runs give downstream tasks the exact per-run plan path. The dependency-board exporter honors workspace permissions.
+- Tie HTTP, command and tool registrations to Cordis service lifetimes. Roll back partial tool registration, close streams when their peer disconnects, and reject a pending mutation if its owner or plugin has been disposed.
+- Read the current `models.catalog` and the earlier session catalog used by the DSH composer. Document a local Ollama provider and extend runtime peer ranges to include the tested release-candidate and alpha lines.
+
 ## 0.6.34 — roster localization and runtime alignment
 
 - Built-in Roster role names follow the interface language. The `architect` / `builder` / `reviewer` / `integrator` card headers render 架构设计 / 干活出工 / 测试复查 / 整合收拢 in Chinese; a label customized under 人设与描述 always wins, custom roles keep their own name, and the stored duty table is never rewritten by a translation (the role id and the editable display-label field stay untouched).

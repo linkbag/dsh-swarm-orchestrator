@@ -265,7 +265,7 @@ export function DutyTableEditor({ board, onSaved }: { board: Board | null; onSav
             />
           )}
           <button className="dsh-swarm-btn primary" disabled={busy || state.conflict || board === null || !dirty} onClick={() => { void save() }}>
-            {locked ? t('roster.saveClearsLock') : t('roster.save')}
+            {t('roster.save')}
           </button>
         </div>
       </div>
@@ -383,6 +383,11 @@ export function DutyTableEditor({ board, onSaved }: { board: Board | null; onSav
                 }}
               />
             </div>
+            <label className="dsh-swarm-field">
+              <span>{t('roster.field.agentPreset')}</span>
+              <input className="dsh-swarm-input" maxLength={128} value={role.agentPreset ?? ''}
+                onChange={event => { updateRole(role.id, { agentPreset: event.target.value || undefined }) }} />
+            </label>
             <details className="dsh-swarm-persona">
               <summary>{t('roster.field.persona')}</summary>
               <input

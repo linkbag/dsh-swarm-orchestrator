@@ -45,9 +45,9 @@ class Response extends EventEmitter {
   json(): Record<string, unknown> { return JSON.parse(this.payload) as Record<string, unknown> }
 }
 type Admission = { peer: object } | { rejection: 401 | 403 }
-type Handler = (request: IncomingMessage, response: ServerResponse) => void | Promise<void>
+type Handler = (request: IncomingMessage, response: ServerResponse, peer?: unknown) => void | Promise<void>
 const disposers: Array<() => void> = []
-function harness(options: { missingConnection?: boolean; missingWebServer?: boolean } = {}) {
+function harness(options: { missingConnection?: boolean; missingWebServer?: boolean; unavailable?: string } = {}) {
   const subscribers = new Set<(event: SwarmEventRecord) => void>()
   const unsubscribes: Array<ReturnType<typeof vi.fn>> = []
   const events = {
@@ -68,7 +68,7 @@ function harness(options: { missingConnection?: boolean; missingWebServer?: bool
     setDutyTable: vi.fn((table: unknown) => table), setRuntimeOverrides: vi.fn((runtime: unknown) => runtime),
     renameRun: vi.fn((_run: string, title: string) => title), setRunBoardState: vi.fn(),
   }
-  const admit = vi.fn((_request: { headers: IncomingMessage['headers'] }): Admission => ({ peer: {} }))
+  const admit = vi.fn((_request: { headers: IncomingMessage['headers'] }): Admission => ({ peer: { principal: { kind: 'owner' } } }))
   const unregister = vi.fn()
   let handler: Handler | undefined
   const register = vi.fn((route: { kind: string; path: string; handler: Handler }) => {
@@ -79,11 +79,11 @@ function harness(options: { missingConnection?: boolean; missingWebServer?: bool
   const context = { get: (name: string) => name === 'webServer'
     ? options.missingWebServer ? undefined : { register }
     : name === 'connection' ? options.missingConnection ? undefined : { admit } : undefined }
-  const dispose = registerSwarmRoutes(context as unknown as Context, service as unknown as SwarmService)
+  const dispose = registerSwarmRoutes(context as unknown as Context, options.unavailable === undefined ? service as unknown as SwarmService : undefined, options.unavailable)
   if (dispose !== undefined) disposers.push(dispose)
-  const invoke = (request: Request, response = new Response()) => {
+  const invoke = (request: Request, response = new Response(), peer?: unknown) => {
     if (handler === undefined) throw new Error('route not registered')
-    const done = Promise.resolve(handler(request as unknown as IncomingMessage, response as unknown as ServerResponse))
+    const done = Promise.resolve(handler(request as unknown as IncomingMessage, response as unknown as ServerResponse, peer))
     return { request, response, done }
   }
   const mutation = (body: unknown, headers: IncomingMessage['headers'] = { 'content-type': 'application/json' }) => {
@@ -111,6 +111,41 @@ afterEach(() => {
 })
 
 describe('route admission and exact methods', () => {
+  it('uses the carrier-admitted host owner on current DSH', async () => {
+    const h = harness({ missingConnection: true })
+    const result = h.invoke(new Request('/swarm/board', 'GET'), new Response(), { principal: { kind: 'owner' } })
+    await result.done
+    expect(result.response.statusCode).toBe(200)
+    expect(h.admit).not.toHaveBeenCalled()
+  })
+
+  it('keeps global data and startup diagnostics owner-only', async () => {
+    const h = harness({ unavailable: 'Swarm storage is locked.' })
+    for (const path of ['/swarm/board', '/swarm/health', '/swarm/events']) {
+      const denied = h.invoke(new Request(path, 'GET'), new Response(), { principal: { kind: 'guest' } })
+      await denied.done
+      expect(denied.response.statusCode).toBe(403)
+      const degraded = h.invoke(new Request(path, 'GET'))
+      await degraded.done
+      expect(degraded.response.statusCode).toBe(503)
+      expect(degraded.response.json()).toMatchObject({ ok: false, error: 'Swarm storage is locked.' })
+    }
+    expect(h.service.snapshot).not.toHaveBeenCalled()
+  })
+
+  it.each(['peer', 'plugin'])('refuses a pending mutation after %s disposal', async reason => {
+    const h = harness()
+    const lifetime = new AbortController()
+    const request = new Request('/swarm/action', 'POST')
+    request.headers['content-type'] = 'application/json'
+    const result = h.invoke(request, new Response(), { principal: { kind: 'owner' }, signal: lifetime.signal })
+    if (reason === 'peer') lifetime.abort()
+    else h.dispose?.()
+    request.body(JSON.stringify({ action: 'endorse', runId: 'example' }))
+    await result.done
+    expect(result.response.statusCode).toBe(reason === 'peer' ? 403 : 503)
+    expect(actionCalls(h)).toBe(0)
+  })
   it('does not register without the optional web server', () => {
     const h = harness({ missingWebServer: true })
     expect(h.dispose).toBeUndefined()
@@ -134,7 +169,7 @@ describe('route admission and exact methods', () => {
     expect(h.service.resolveSessionWorkspace).not.toHaveBeenCalled()
     expect(h.events.subscribe).not.toHaveBeenCalled()
     expect(actionCalls(h)).toBe(0)
-    expect(h.admit).toHaveBeenCalledExactlyOnceWith({ headers: request.headers })
+    expect(h.admit).toHaveBeenCalledExactlyOnceWith(request)
   })
 
   it.each([
@@ -464,7 +499,7 @@ describe('one shared SSE stream with bounded slow-client resources', () => {
 describe('observed operator-intent transport', () => {
   it('preserves review observation and the admitted peer identity without logging credentials', async () => {
     const h = harness()
-    h.admit.mockReturnValue({ peer: { id: 'synthetic-peer' } })
+    h.admit.mockReturnValue({ peer: { id: 'synthetic-peer', principal: { kind: 'owner' } } })
     const observed = { attemptId: 'att-observed', reviewEpisode: 'review-8', artifactDigest: 'a'.repeat(64) }
     const result = h.mutation({ action: 'review', runId: 'r', taskId: 't', verdict: 'approve', observed })
     await result.done

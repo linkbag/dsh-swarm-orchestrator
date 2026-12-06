@@ -1,5 +1,11 @@
 // Board wire types (mirror of the host snapshot without importing the host runtime).
 
+/** Use the same browser mount as the DSH connection transport. */
+export function swarmPath(endpoint: 'board' | 'workspace' | 'action' | 'events', base = typeof document === 'undefined' ? undefined : document.baseURI): string {
+  const path = 'swarm/' + endpoint
+  return base === undefined ? '/' + path : new URL(path, base).pathname
+}
+
 export interface BoardRun {
   id: string
   title: string
@@ -73,6 +79,7 @@ export interface RunReport {
 }
 
 export interface BoardRole {
+  agentPreset?: string
   id: string
   label: string
   description: string
@@ -195,7 +202,7 @@ export class BoardStore {
     if (this.source === null && typeof EventSource !== 'undefined') {
       let source: EventSource
       try {
-        source = new EventSource('/swarm/events')
+        source = new EventSource(swarmPath('events'))
       } catch {
         this.stream = 'unavailable'
         this.streamError = 'live stream unavailable — showing last snapshot'
@@ -279,7 +286,7 @@ export class BoardStore {
 
   async action(body: BoardActionBody, signal?: AbortSignal): Promise<Record<string, unknown>> {
     const generation = this.generation
-    const response = await fetch('/swarm/action', {
+    const response = await fetch(swarmPath('action'), {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
@@ -340,8 +347,11 @@ export class BoardStore {
     let failed = false
     this.notify()
     try {
-      const response = await fetch('/swarm/board', { signal: controller.signal, cache: 'no-store' })
-      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      const response = await fetch(swarmPath('board'), { signal: controller.signal, cache: 'no-store' })
+      if (!response.ok) {
+        const detail = response.status === 503 ? await response.json().catch(() => null) : null
+        throw new Error(typeof detail?.error === 'string' ? `HTTP 503 · ${detail.error.slice(0, 300)}` : `HTTP ${response.status}`)
+      }
       const board = (await response.json()) as Board
       if (!owns() || mutationRevision !== this.mutationRevision) return
       if (board === null || !Number.isSafeInteger(board.seq) || board.seq < 0 || !Number.isFinite(board.at) || !Array.isArray(board.runs) || !Array.isArray(board.tasks) || board.roles === null || Array.isArray(board.roles) || typeof board.roles !== 'object') {

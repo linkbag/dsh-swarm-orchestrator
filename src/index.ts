@@ -18,52 +18,6 @@ export type { TaskPolicy, TaskPolicyOverride } from './policy.js'
 export const name = 'dsh-swarm-orchestrator'
 export { Config, PLUGIN_VERSION }
 
-/**
- * Optional-service lazy wiring: a service the plugin reads may not be provided
- * yet at apply time (cordis injection order). Poll ctx.get until it appears,
- * then run the wiring once; the fn may return its own disposer, which the
- * outer disposer chains. Effect-scoped: all timers clean up on unload.
- * The wiring call is guarded: a wiring failure logs and degrades — it must
- * never throw out of a timer callback (that would kill the whole process).
- */
-function wireWhenAvailable(
-  ctx: Context,
-  serviceName: string,
-  fn: () => (() => void) | void,
-  timeoutMs = 60000,
-): () => void {
-  const logger = ctx.logger('swarm')
-  const guarded = (): (() => void) | void => {
-    try {
-      return fn()
-    } catch (err) {
-      logger.error('wiring %s failed (degraded until next reload): %s', serviceName, String(err))
-      return undefined
-    }
-  }
-  let inner: (() => void) | void
-  let settled = false
-  if (ctx.get(serviceName) !== undefined) {
-    inner = guarded()
-    settled = true
-    return () => { if (inner !== undefined) inner() }
-  }
-  const timer = setInterval(() => {
-    if (ctx.get(serviceName) !== undefined) {
-      clearInterval(timer)
-      clearTimeout(to)
-      inner = guarded()
-      settled = true
-    }
-  }, 500)
-  const to = setTimeout(() => clearInterval(timer), timeoutMs)
-  return () => {
-    clearInterval(timer)
-    clearTimeout(to)
-    if (settled && inner !== undefined) inner()
-  }
-}
-
 export function apply(ctx: Context, config: SwarmConfig) {
   const logger = ctx.logger('swarm')
   // A swarm startup failure (e.g. unwritable storage dir) must degrade this
@@ -73,6 +27,12 @@ export function apply(ctx: Context, config: SwarmConfig) {
     service = new SwarmService(ctx, config)
   } catch (err) {
     logger.error('swarm service failed to start (plugin disabled this session): %s', String(err))
+    const unavailable = String(err).includes('unreclaimed ownership marker')
+      ? 'Swarm storage is locked. Check the DSH host log and verify the previous writer has stopped before recovering ownership.'
+      : 'Swarm could not open its storage. Check the DSH host log for the startup error.'
+    ctx.inject(['webServer'], web => {
+      web.effect(() => registerSwarmRoutes(web, undefined, unavailable) ?? (() => {}))
+    })
     return
   }
 
@@ -139,11 +99,17 @@ export function apply(ctx: Context, config: SwarmConfig) {
   }, { prepend: true }))
 
   // Web GUI data bridge (GET /swarm/board, POST /swarm/action) — web profiles only.
-  ctx.effect(() => wireWhenAvailable(ctx, 'webServer', () => registerSwarmRoutes(ctx, service)))
+  ctx.inject(['webServer'], web => {
+    web.effect(() => registerSwarmRoutes(web, service) ?? (() => {}))
+  })
 
   // Model tools (global layer: visible to the lead session and spawned task agents).
-  ctx.effect(() => wireWhenAvailable(ctx, 'tools', () => registerSwarmTools(ctx, service)))
+  ctx.inject(['tools'], scope => {
+    scope.effect(() => registerSwarmTools(scope, service))
+  })
 
   // K5: the /swarm <goal> one-shot command (explicit user action → endorse).
-  ctx.effect(() => wireWhenAvailable(ctx, 'commands', () => registerSwarmCommand(ctx, service)))
+  ctx.inject(['commands'], scope => {
+    scope.effect(() => registerSwarmCommand(scope, service) ?? (() => {}))
+  })
 }

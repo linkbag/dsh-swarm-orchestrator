@@ -70,7 +70,7 @@ interface ToolsLike {
 }
 
 /**
- * Register the three model-facing swarm tools into the global tools layer.
+ * Register the model-facing swarm tools into the global tools layer.
  *
  * Resolves the registry with ctx.get('tools') rather than the ctx.tools
  * property: this plugin declares no `inject` for its optional services, and
@@ -81,9 +81,9 @@ interface ToolsLike {
 export function registerSwarmTools(ctx: Context, service: SwarmService): () => void {
   const tools = ctx.get('tools') as unknown as ToolsLike | undefined
   if (tools === undefined) return () => {}
-  const disposers: Array<() => void> = []
+  const definitions: unknown[] = []
 
-  disposers.push(tools.register(defineTool({
+  definitions.push(defineTool({
     name: 'swarm_dispatch',
     description:
       'Submit a swarm run: a task DAG executed by parallel role agents (models come from the swarm duty table; check the Swarm dashboard tab). '
@@ -130,9 +130,9 @@ export function registerSwarmTools(ctx: Context, service: SwarmService): () => v
         : 'awaiting human endorsement on the Swarm dashboard'
       return `Run ${result.runId} created with ${result.taskCount} tasks — ${status}. Track with swarm_status or the Swarm tab.`
     },
-  })))
+  }))
 
-  disposers.push(tools.register(defineTool({
+  definitions.push(defineTool({
     name: 'swarm_status',
     description: 'Report the current swarm board: runs, task states, models in use, and the latest per-task notes.',
     parameters: {
@@ -144,9 +144,9 @@ export function registerSwarmTools(ctx: Context, service: SwarmService): () => v
     },
     isConcurrencySafe: () => true,
     execute: async (args) => service.statusText(args.runId),
-  })))
+  }))
 
-  disposers.push(tools.register(defineTool({
+  definitions.push(defineTool({
     name: 'swarm_report',
     description:
       'Post an interim progress note from a swarm task agent to the dashboard (one line: what you are doing or just finished). '
@@ -164,9 +164,9 @@ export function registerSwarmTools(ctx: Context, service: SwarmService): () => v
       if (exec.agent === undefined) throw new Error('swarm_report is only available to swarm task agents')
       return service.report(String(exec.agent.id), args.taskId === undefined ? undefined : String(args.taskId), args.note)
     },
-  })))
+  }))
 
-  disposers.push(tools.register(defineTool({
+  definitions.push(defineTool({
     name: 'swarm_interrupt',
     description:
       'Interrupt a stalled or runaway swarm task: aborts its child agent and requeues the task in the SAME run '
@@ -186,9 +186,9 @@ export function registerSwarmTools(ctx: Context, service: SwarmService): () => v
       service.interruptTask(args.runId, args.taskId, exec.agent === undefined ? undefined : String(exec.agent.id), args.observed)
       return `Task ${args.taskId} interrupted and requeued — the dispatcher will relaunch it. Track with swarm_status.`
     },
-  })))
+  }))
 
-  disposers.push(tools.register(defineTool({
+  definitions.push(defineTool({
     name: 'swarm_complete',
     description:
       'Mark a swarm task as completed when its work was finished OUTSIDE the swarm (e.g. you rescued it '
@@ -209,9 +209,9 @@ export function registerSwarmTools(ctx: Context, service: SwarmService): () => v
       service.completeTaskExternally(args.runId, args.taskId, exec.agent === undefined ? undefined : String(exec.agent.id), args.summary ?? '', args.observed)
       return `Task ${args.taskId} marked completed — downstream tasks unblock automatically. Track with swarm_status.`
     },
-  })))
+  }))
 
-  disposers.push(tools.register(defineTool({
+  definitions.push(defineTool({
     name: 'swarm_retry',
     description:
       'Requeue a failed, blocked or acceptance-held swarm task for another attempt (recovery after a fix). '
@@ -230,9 +230,9 @@ export function registerSwarmTools(ctx: Context, service: SwarmService): () => v
       service.retryTask(args.runId, args.taskId, exec.agent === undefined ? undefined : String(exec.agent.id), args.observed)
       return `Task ${args.taskId} requeued — the dispatcher will relaunch it when its blockers allow. Track with swarm_status.`
     },
-  })))
+  }))
 
-  disposers.push(tools.register(defineTool({
+  definitions.push(defineTool({
     name: 'swarm_wait',
     description:
       'Wait for meaningful swarm progress or a final-state predicate. Returns a bounded board report and durable cursor; pass that cursor next time to avoid missed changes. Heartbeats do not wake the default mode.',
@@ -252,7 +252,21 @@ export function registerSwarmTools(ctx: Context, service: SwarmService): () => v
       const timeoutSeconds = Math.min(Math.max(args.timeoutSeconds ?? 240, 5), 600)
       return service.waitForChange(args.runId, timeoutSeconds * 1000, exec.signal, { ...(args.afterSeq !== undefined ? { afterSeq: args.afterSeq } : {}), ...(args.mode !== undefined ? { mode: args.mode as WaitMode } : {}), ...(args.maxChars !== undefined ? { maxChars: args.maxChars } : {}) })
     },
-  })))
+  }))
 
-  return () => disposers.forEach((dispose) => dispose())
+  const disposers: Array<() => void> = []
+  const dispose = (): void => {
+    const errors: unknown[] = []
+    for (const remove of disposers.splice(0).reverse()) {
+      try { remove() } catch (error) { errors.push(error) }
+    }
+    if (errors.length > 0) throw new AggregateError(errors, 'swarm tool cleanup failed')
+  }
+  try {
+    for (const definition of definitions) disposers.push(tools.register(definition))
+  } catch (error) {
+    try { dispose() } catch (cleanup) { throw new AggregateError([error, cleanup], 'swarm tool registration and rollback failed') }
+    throw error
+  }
+  return dispose
 }

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -151,6 +151,32 @@ afterEach(async () => {
 })
 
 describe('captured authority', () => {
+  it('hands off the read-only architect review to the builder without requiring a plan file', async () => {
+    const r = await rig({ config: { requireArchitectReview: true } })
+    r.setMode('read-only')
+    r.responses.push(completed('Inspect the package and count its exports.'), completed('Checked the exports.'))
+    const id = r.dispatch([builder()])
+    await flush()
+    const snapshot = r.service.snapshot()
+    expect(snapshot.runs.find(run => run.id === id)).toMatchObject({ status: 'completed' })
+    expect(snapshot.tasks.find(task => task.runId === id && task.role === 'architect')?.evidence).toBeUndefined()
+    expect(r.children[1].options.prompt[0].text).toContain('Inspect the package and count its exports.')
+    expect(r.children.map(child => child.options.prompt[0].text).join(' ')).not.toContain('PLAN-')
+  })
+
+  it.each(['read-only', 'workspace-write'] as const)('honors %s for child reports and watchdog workspace exports', async mode => {
+    const r = await rig({ holdChildren: true })
+    r.setMode(mode)
+    const runId = r.dispatch([builder()])
+    await flush()
+    const prompt = r.children[0].options.prompt[0].text
+    r.service.watchdog()
+    const writable = mode === 'workspace-write'
+    expect(prompt.includes('Mandatory final action')).toBe(writable)
+    expect(existsSync(join(r.root, '.dsh-swarm', 'dependency-board-' + runId + '.md'))).toBe(writable)
+    r.service.abort(runId)
+  })
+
   it('pins a parent override and never inherits an approval escalation grant', () => {
     let mode: AuthorityMode = 'workspace-write'
     const parent = { ctx: { get: (name: string) => name === 'sandboxPolicy' ? { overrideOf: () => mode } : name === 'approval' ? {} : undefined }, session: { header: { cwd: process.cwd() } } }
