@@ -30,6 +30,8 @@ function isPartialObject(text: string, error: unknown): boolean {
 }
 
 export interface EventStoreOptions {
+  /** Opt in to handle-scoped ownership markers on local Windows storage. */
+  windowsDeleteOwnerOnClose?: boolean
   /**
    * Replay-only snapshot: no ownership, creation, repair, quarantine or appends.
    * No snapshot isolation from a concurrent writer: use a quiescent copy when a
@@ -42,7 +44,7 @@ export interface EventStoreOptions {
  * Append-only JSONL source of truth. Writable opens exclusively own the store
  * BEFORE loading/repairing and retain ownership until explicit close/dispose.
  * All writers must cooperate with StoreOwnership's non-expiring marker protocol;
- * crashes leave a marker requiring verified manual recovery, not stale takeover.
+ * any surviving marker requires verified manual recovery.
  * Appends are synchronous and fsync'd before publication. This guarantees file
  * content, not directory-entry power-loss durability or fencing of raw writers.
  * Complete corrupt records are never dropped. Read-only opens are snapshots,
@@ -67,7 +69,7 @@ export class EventStore {
       throw new TypeError('event store readOnly must be a boolean')
     }
     this.readOnly = options.readOnly === true
-    this.ownership = this.readOnly ? undefined : StoreOwnership.acquire(file)
+    this.ownership = this.readOnly ? undefined : StoreOwnership.acquire(file, options.windowsDeleteOwnerOnClose === true)
     this.file = this.ownership?.file ?? resolve(file)
     try {
       this.ownership?.assertHeld()

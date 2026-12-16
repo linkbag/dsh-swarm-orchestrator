@@ -7,7 +7,7 @@ import { statusT, useT, t as translate } from './locale'
 import { isCurationAction, isHostStale, isUnknownActionError } from './version'
 import { formatWriteScope } from './write-scope'
 import { resolveBoardSelection, selectionAfterSuccessfulAction, toggleTask, visibleRuns, type TaskKey, type WorkspaceState } from './board-selection'
-import { agentIdentity, reviewLabel, reviewState } from './review-state'
+import { agentIdentity, builderLabel, reviewLabel, reviewState } from './review-state'
 import { useRequestOwner } from './use-request-owner'
 
 type T = (key: string, vars?: Record<string, string | number>) => string
@@ -261,9 +261,10 @@ export function SwarmTab({ sessionId, initialBoard, initialView, initialSelected
       </header>
       <dl>
         <dt>{t('field.task')}</dt><dd><code>{selectedTask.id}</code></dd>
-        <dt>{t('field.status')}</dt><dd style={{ color: statusColor(selectedTask.status) }}>{statusT(selectedTask.status)}{selectedTask.blockedReason !== undefined ? ` — ${selectedTask.blockedReason}` : ''}</dd>
+        <dt>{t('field.status')}</dt><dd style={{ color: statusColor(selectedTask.status) }}>{statusT(selectedTask.status)}{selectedTask.status === 'blocked' && selectedTask.blockedReason !== undefined ? ` — ${selectedTask.blockedReason}` : ''}</dd>
         <dt>{t('field.role')}</dt><dd><kbd>{selectedTask.role}</kbd></dd>
-        <dt>{t('field.builder')}</dt>
+        {selectedTask.nextModel !== undefined && <><dt>{t('field.nextModel')}</dt><dd><code>{selectedTask.nextModel.provider}/{selectedTask.nextModel.model}</code></dd></>}
+        <dt>{builderLabel(selectedTask, t)}</dt>
         <dd>{agentIdentity(selectedTask.agent, t('field.identityUnknown'))}</dd>
         <dt>{t('field.reviewStatus')}</dt><dd>{reviewLabel(selectedTask, t)}</dd>
         {selectedTask.executionState !== undefined && <><dt>{t('field.executionState')}</dt><dd>{selectedTask.executionState}</dd></>}
@@ -651,7 +652,9 @@ export function SwarmTab({ sessionId, initialBoard, initialView, initialSelected
                           <span className="dsh-swarm-task-subject">{task.subject}</span>
                           <span className="dsh-swarm-task-meta">
                             <kbd>{task.role}</kbd>
-                            {task.agent?.model !== undefined && <code>{task.agent.provider ?? ''}/{task.agent.model}</code>}
+                            {task.status === 'retrying' || task.status === 'pending'
+                              ? task.nextModel && <code>{translate('field.nextModel')} · {task.nextModel.provider}/{task.nextModel.model}</code>
+                              : task.agent?.model !== undefined && <code title={builderLabel(task, translate)}>{task.agent.provider ?? ''}/{task.agent.model}</code>}
                             {task.attempts > 1 && <em>×{task.attempts}</em>}
                             {reviewState(task) !== 'not-requested' && (
                               <em title={reviewLabel(task, t)} aria-label={reviewLabel(task, t)}>

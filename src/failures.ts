@@ -17,6 +17,7 @@ export function classifyLlmFailure(failure: Pick<LlmFailure, 'code' | 'status' |
   let kind: FailureKind = 'unknown'
   if (cancelled || /^(ABORTED|CANCELLED|CANCELED)$/.test(code)) kind = 'cancelled'
   else if (status === 401 || status === 403) kind = 'permanent'
+  else if (code === 'SWARM_ROUTE_LOCKED') kind = 'permanent'
   else if (/^(UNSUPPORTED_REASONING_EFFORT|INVALID_REASONING_EFFORT)$/.test(code)) kind = 'effort'
   else if (/QUOTA|CREDITS_EXHAUSTED|INSUFFICIENT_BALANCE/.test(code)) kind = 'quota'
   else if (status === 401 || status === 403 || /^(AUTHENTICATION|AUTH|UNAUTHORIZED|FORBIDDEN|INVALID_API_KEY|CONFIG|INVALID_REQUEST|MODEL_NOT_FOUND|PROVIDER_NOT_FOUND|BUDGET_EXHAUSTED|INVALID_CREDENTIAL|MISSING_CREDENTIAL|OBSERVED_REQUEST_LIMIT|LEDGER_CAPACITY|LEDGER_POISONED|APPEND_UNCERTAIN)$/.test(code)) kind = 'permanent'

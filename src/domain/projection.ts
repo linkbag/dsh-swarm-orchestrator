@@ -213,6 +213,7 @@ function apply(state: SwarmState, event: SwarmEventRecord): void {
     switch (kind) {
       case 'task/started':
         if (task.attemptProtocol === 2 && task.attemptRevoked !== true && (task.status === 'running' || task.status === 'reviewing' || task.status === 'dispatching')) break
+        if (task.status !== 'retrying') delete task.automaticRetryStep
         if (d.attemptProtocol === 2) task.attemptProtocol = 2
         delete task.attemptRevoked
         delete task.humanReview
@@ -335,6 +336,12 @@ function apply(state: SwarmState, event: SwarmEventRecord): void {
         const retrying = d.retry === true
         const humanHold = ownerRun?.policy !== undefined && d.humanHold === true
         task.status = humanHold ? 'blocked' : retrying ? 'retrying' : 'failed'
+        // A pause records a cancelled sibling as failed-with-retry too. Only an
+        // automatic failure retry should advance the route, including on replay.
+        if (task.status === 'retrying' && d.source !== 'operator' && d.cancelled !== true) {
+          task.automaticRetryStep = (task.automaticRetryStep ?? 0) + 1
+        } else delete task.automaticRetryStep
+        if (task.status === 'retrying') delete task.blockedReason
         if (retrying && typeof d.retryNotBefore === 'number' && Number.isSafeInteger(d.retryNotBefore) && d.retryNotBefore >= event.at) task.retryNotBefore = Math.max(task.retryNotBefore ?? 0, d.retryNotBefore)
         if (ownerRun?.policy !== undefined) {
           task.executionState = d.cancelled === true ? 'cancelled' : 'failed'

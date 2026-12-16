@@ -46,7 +46,7 @@ export interface RoleConfig {
 export interface DutyTable {
   version: 1
   updatedAt: number
-  /** When set with enabled=true, dashboard edits are locked (manual override lock). */
+  /** Lock dashboard edits and enforce the saved model order on pinned roles. */
   override?: { enabled: boolean; note?: string; setBy?: string; at: number }
   roles: Record<RoleId, RoleConfig>
 }
@@ -96,7 +96,7 @@ export interface TaskSpec {
   blockedBy?: string[]
   /** Role that reviews this task's output before it counts as done (review loop, capped by reviewLoops). */
   reviewBy?: RoleId
-  /** Per-task model override (K4): wins over the role's pinned chain; unset = role chain / run default. */
+  /** Per-task model override (K4) leads unless the role has a locked primary. */
   model?: ModelRef
   /** Evidence contract (J2): machine-checked before the task may close. */
   evidence?: TaskEvidence
@@ -119,6 +119,8 @@ export interface Task extends TaskSpec {
   artifactDigest?: string
   reviewEpisode?: string
   attempts: number
+  /** Consecutive automatic retries only. Operator requeues never advance the model or effort ladder. */
+  automaticRetryStep?: number
   /** Persisted retry admission floor; provider hints survive restart/runtime edits. */
   retryNotBefore?: number
   /**

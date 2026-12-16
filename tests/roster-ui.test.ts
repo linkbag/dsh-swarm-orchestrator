@@ -27,6 +27,22 @@ function board(roles: BoardRole[]): Board {
 }
 
 describe('roster role names follow the interface language', () => {
+  it('flags cross-provider fallbacks and only promises route enforcement on a capable host', () => {
+    initLocale(undefined)
+    const entry = { ...role('builder', 'Builder'), provider: 'deepseek-official', model: 'deepseek-flash' }
+    const render = (provider: string, capabilities: string[]) => renderToStaticMarkup(createElement(DutyTableEditor, {
+      board: { ...board([{ ...entry, fallbacks: [{ provider, model: 'backup' }] }]), capabilities },
+      onSaved: () => {},
+    }))
+    const warning = render('zai', ['locked-role-routes'])
+    expect(warning).toContain(EN_DICT['roster.field.crossProvider'])
+    expect(warning).toContain(EN_DICT['roster.routeLock'])
+    const old = render('deepseek-official', [])
+    expect(old).not.toContain(EN_DICT['roster.field.crossProvider'])
+    expect(old).not.toContain(EN_DICT['roster.routeLock'])
+    expect(old).toContain(EN_DICT['roster.overrideLock'])
+  })
+
   it('ships a translated name for every built-in role in both languages', () => {
     for (const id of BUILTIN_ROLES) {
       expect(EN_DICT[`roster.role.${id}`], id).toBeDefined()

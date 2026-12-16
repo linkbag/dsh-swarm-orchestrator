@@ -183,6 +183,12 @@ export class DutyTableStore {
     return structuredClone(this.table)
   }
 
+  hasLockedRoute(id: RoleId): boolean {
+    if (!this.table.override?.enabled || !Object.hasOwn(this.table.roles, id)) return false
+    const role = this.table.roles[id]
+    return Boolean(role?.provider?.trim() && role.model?.trim())
+  }
+
   role(id: RoleId): RoleConfig | undefined {
     if (!Object.hasOwn(this.table.roles, id)) return undefined
     return structuredClone(this.table.roles[id])

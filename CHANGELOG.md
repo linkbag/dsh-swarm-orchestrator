@@ -2,6 +2,14 @@
 
 Notable changes to `dsh-swarm-orchestrator`. Versions follow the npm package.
 
+## 0.6.40 — Roster enforcement and retry recovery
+
+- Manual retries and cancelled siblings start with the current primary model and initial effort. Only automatic retries advance the model chain. Retry limits and provider deadlines still apply.
+- The roster lock now enforces pinned model chains for existing and new tasks. Swarm checks tracked builder and reviewer requests before forwarding them. Remove unwanted fallbacks before locking a role. Unpinned roles can still inherit a model.
+- The board shows the previous builder and next model separately. Quota holds identify the provider and model. The roster warns when a fallback can spend another provider's quota. After a dependency recovers, downstream work returns to the queue and waits for acceptance.
+- On local Windows storage, `windowsDeleteOwnerOnClose` can release a newly created ownership marker on forced host exit. This option defaults to off and never takes over an existing marker.
+- The npm peer ranges now include DSH 0.3.0 release candidates. Restart the DSH host after upgrading and reload the dashboard to use the new controls.
+
 ## 0.6.36 — saved-chat workspace lookup
 
 - Read the first complete Zstandard frame when resolving an idle chat's workspace. Node 24.23 can decode multiple frames in one call, so later conversation data could previously exhaust the header read limit and the board would show all workspaces.

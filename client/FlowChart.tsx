@@ -10,7 +10,7 @@ import type { BoardRun, BoardTask } from './board-store'
 import { flowNodeAttributes, isActivationKey, resolveFlowSelection } from './flow-select'
 import { createFlowLayout, flowFitScale, FLOW_METRICS } from './flow-layout'
 import { statusT, useT, type Translate } from './locale'
-import { agentIdentity, reviewLabel, reviewState } from './review-state'
+import { agentIdentity, builderLabel, reviewLabel, reviewState } from './review-state'
 
 const { nodeWidth: NODE_W, nodeHeight: NODE_H, schedulerHeight: SCHEDULER_H, reportHeight: REPORT_H, gapY: GAP_Y } = FLOW_METRICS
 const MIN_ZOOM = 0.25
@@ -26,7 +26,7 @@ function statusColor(status: string): string {
 }
 
 function phaseLabel(task: BoardTask, t: Translate): string {
-  if (task.attemptRevoked === true) return reviewLabel(task, t)
+  if (task.status === 'completed' && task.attemptRevoked === true) return reviewLabel(task, t)
   switch (task.status) {
     case 'completed': return reviewState(task) === 'not-requested' ? t('phase.done') : `${t('phase.done')} · ${reviewLabel(task, t)}`
     case 'reviewing': return task.humanReview === true ? t('phase.humanReview') : t('phase.review', { role: task.reviewBy ?? '' })
@@ -227,6 +227,14 @@ export function FlowChart({ run, tasks, onSelectTask, selectedTaskId }: {
                 const pos = layout.positions.get(task.id)
                 if (pos === undefined) return null
                 const color = statusColor(task.status)
+                const tooltip = [
+                  task.subject,
+                  reviewLabel(task, t),
+                  task.nextModel && `${t('field.nextModel')} · ${task.nextModel.provider}/${task.nextModel.model}`,
+                  task.agent && `${builderLabel(task, t)} · ${agentIdentity(task.agent, '')}`,
+                  task.reviewerAgent && `${t('field.reviewer')} · ${agentIdentity(task.reviewerAgent, '')}`,
+                  task.writes?.length ? t('flow.writesTitle', { paths: task.writes.join(', ') }) : undefined,
+                ].filter(Boolean).join('\n')
                 const writeHint = (task.writes ?? []).length > 0
                   ? `✎ ${(task.writes ?? []).slice(0, 2).join(', ')}${(task.writes ?? []).length > 2 ? '…' : ''}`
                   : ''
@@ -256,7 +264,7 @@ export function FlowChart({ run, tasks, onSelectTask, selectedTaskId }: {
                         }
                       : undefined}
                     style={{ left: pos.x, top: pos.y, width: NODE_W, height: NODE_H, borderColor: color, zIndex: 1 }}
-                    title={`${task.subject}\n${reviewLabel(task, t)}${task.agent !== undefined ? `\n${t('field.builder')}: ${agentIdentity(task.agent, '')}` : ''}${task.reviewerAgent !== undefined ? `\n${t('field.reviewer')}: ${agentIdentity(task.reviewerAgent, '')}` : ''}${(task.writes ?? []).length > 0 ? `\n${t('flow.writesTitle', { paths: (task.writes ?? []).join(', ') })}` : ''}`}
+                    title={tooltip}
                   >
                     <div className="dsh-swarm-flow-node-title">
                       <span className="dsh-swarm-flow-dot" style={{ background: color }} />

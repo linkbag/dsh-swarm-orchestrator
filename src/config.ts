@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { RUNTIME_LIMITS, type RuntimeKey } from './domain/limits.js'
 
-export const PLUGIN_VERSION = '0.6.36'
+export const PLUGIN_VERSION = '0.6.40'
 
 function runtimeNumber(key: RuntimeKey) {
   const bounds = RUNTIME_LIMITS[key]
@@ -17,6 +17,7 @@ function defaultStorageDir(): string {
 
 export interface SwarmConfig {
   storageDir: string
+  windowsDeleteOwnerOnClose?: boolean
   maxConcurrent: number
   maxTotalConcurrentAgents: number
   staleTimeoutSeconds: number
@@ -43,6 +44,9 @@ export interface SwarmConfig {
 export const Config = Schema.object({
   storageDir: Schema.string().default(defaultStorageDir()).description(
     'Directory for the swarm event log and duty table ($DSH_HOME/storages/swarm by default).',
+  ),
+  windowsDeleteOwnerOnClose: Schema.boolean().default(false).description(
+    'On local Windows storage, let Windows remove newly created ownership markers when the last handle closes, including on forced host exit. Existing markers still block startup.',
   ),
   maxConcurrent: runtimeNumber('maxConcurrent').description(
     'Maximum task, reviewer and evidence holders PER RUN. Cancelled work counts until cleanup finishes.',

@@ -5,6 +5,11 @@ export type ReviewState = 'approved' | 'exhausted' | 'unavailable' | 'skipped' |
 
 /** reviewed means a verdict was recorded, not necessarily an approval. */
 export function reviewState(task: BoardTask): ReviewState {
+  // A revoked build can be a cancelled sibling, with no review to invalidate.
+  if (task.attemptRevoked && ['blocked', 'retrying', 'failed', 'pending'].includes(task.status)
+    && task.reviewed === undefined && task.reviewerAgent === undefined && task.reviewEpisode === undefined) {
+    return task.reviewBy !== undefined || task.reviewGate === 'human' ? 'waiting' : 'not-requested'
+  }
   if (task.attemptRevoked === true) return 'invalidated'
   if (task.reviewExhausted === true) return 'exhausted'
   if (task.reviewUnavailable === true) return 'unavailable'
@@ -16,6 +21,10 @@ export function reviewState(task: BoardTask): ReviewState {
 
 export function reviewLabel(task: BoardTask, t: Translate): string {
   return t(`review.state.${reviewState(task)}`)
+}
+
+export function builderLabel(task: BoardTask, t: Translate): string {
+  return t(task.agent !== undefined && ['retrying', 'blocked', 'failed', 'pending'].includes(task.status) ? 'field.previousBuilder' : 'field.builder')
 }
 
 export function agentIdentity(agent: BoardTask['agent'], fallback: string): string {

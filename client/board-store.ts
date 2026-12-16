@@ -38,6 +38,8 @@ export interface BoardTask {
   reviewBy?: string
   status: string
   attempts: number
+  /** Current roster preview, not proof of a request or authorization to retry. */
+  nextModel?: { provider: string; model: string }
   /** Builder identity; reviewer identity is separate on newer hosts. */
   agent?: { label: string; provider?: string; model?: string; effort?: string; requestedEffort?: string }
   reviewerAgent?: { label: string; provider?: string; model?: string; effort?: string; requestedEffort?: string }

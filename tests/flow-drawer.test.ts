@@ -41,6 +41,25 @@ const render = (props: Record<string, unknown>): string =>
   renderToStaticMarkup(createElement(SwarmTab as never, props as never))
 
 describe('the task drawer opens from every tab', () => {
+  it('distinguishes the next route from the previous builder after a hold', () => {
+    const task = {
+      ...F.task, status: 'retrying', attemptRevoked: true, blockedReason: 'old quota hold',
+      agent: { label: 'swarm:a', provider: 'zai', model: 'glm-5.3' },
+      nextModel: { provider: 'deepseek-official', model: 'deepseek-flash' },
+    }
+    const initialBoard = { ...F.board, tasks: [task] }
+    for (const initialView of ['board', 'flow']) {
+      const html = render({ initialBoard, initialView, initialSelectedTask: task })
+      expect(html).toContain('Previous builder')
+      expect(html).toContain('zai/glm-5.3')
+      expect(html).toContain('Next model')
+      expect(html).toContain('deepseek-official/deepseek-flash')
+      expect(html).not.toContain('old quota hold')
+      expect(html).not.toContain('attempt invalidated')
+      if (initialView === 'board') expect(html.split('dsh-swarm-drawer')[0]).not.toContain('zai/glm-5.3')
+    }
+  })
+
   it('Flow: a selected task renders the drawer, in the body, after the canvas', () => {
     const html = render({ initialBoard: F.board, initialView: 'flow', initialSelectedTask: F.task })
     // What it catches: re-nesting the drawer under the board branch (the 0.6.27 defect).

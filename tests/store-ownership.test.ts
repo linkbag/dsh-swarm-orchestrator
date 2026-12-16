@@ -46,9 +46,9 @@ function childProgram(dir: string): string {
 import { EventStore } from './event-store.js'
 import { existsSync, watch, writeFileSync } from 'node:fs'
 import { basename, dirname } from 'node:path'
-const [file, result, mode, control] = process.argv.slice(2)
+const [file, result, mode, control, ownership] = process.argv.slice(2)
 try {
-  const store = new EventStore(file)
+  const store = new EventStore(file, { windowsDeleteOwnerOnClose: ownership === 'temporary' })
   store.append('child/before-pause')
   if (mode === 'hold') {
     let resumed = false
@@ -89,8 +89,8 @@ function runWriter(script: string, file: string, result: string, mode = 'once'):
   return JSON.parse(fs.readFileSync(result, 'utf8'))
 }
 
-function launchWriter(script: string, file: string, result: string, control: string): ChildProcess {
-  const child = spawn(process.execPath, [script, file, result, 'hold', control], {
+function launchWriter(script: string, file: string, result: string, control: string, ownership = 'persistent'): ChildProcess {
+  const child = spawn(process.execPath, [script, file, result, 'hold', control, ownership], {
     cwd: dirname(script), stdio: 'ignore',
     env: { ...process.env, HOME: dirname(script), USERPROFILE: dirname(script), NODE_OPTIONS: '' },
   })
@@ -440,6 +440,28 @@ describe('explicit read-only snapshots', () => {
 })
 
 describe('independent-process writers', () => {
+  it.runIf(process.platform === 'win32')('excludes live writers and releases an opted-in marker on forced host exit', async () => {
+    const { dir, file, marker } = fixture()
+    const ready = join(dir, 'ready.json')
+    const options = { windowsDeleteOwnerOnClose: true }
+    const child = launchWriter(childProgram(dir), file, ready, join(dir, 'resume'), 'temporary')
+    await waitForFile(ready, child)
+    await vi.waitFor(() => expect(JSON.parse(fs.readFileSync(ready, 'utf8')).ok).toBe(true))
+    expect(() => open(file)).toThrow(/already owned/)
+    expect(() => open(file, options)).toThrow(/already owned/)
+    expect(JSON.parse(fs.readFileSync(marker, 'utf8')).pid).toBe(child.pid)
+    expect(child.kill('SIGKILL')).toBe(true)
+    await children[0].done
+    expect(fs.existsSync(marker)).toBe(false)
+    const successor = open(file, options)
+    expect(successor.all().map(event => event.kind)).toEqual(['child/before-pause'])
+    expect(successor.append('successor').seq).toBe(2)
+    const unlink = vi.spyOn(fs, 'unlinkSync')
+    successor.close()
+    expect(unlink).not.toHaveBeenCalledWith(marker)
+    expect(fs.existsSync(marker)).toBe(false)
+  }, 20000)
+
   it('rejects a contender while an old owner is paused, then lets that owner resume', async () => {
     const { dir, file, marker } = fixture()
     const script = childProgram(dir)
@@ -481,6 +503,9 @@ describe('independent-process writers', () => {
     const before = fs.readFileSync(file, 'utf8')
     expect(runWriter(script, file, join(dir, 'after-exit.json')).ok).toBe(false)
     expect(() => open(file)).toThrow(/no automatic stale takeover/)
+    const previousMarker = fs.readFileSync(marker, 'utf8')
+    expect(() => open(file, { windowsDeleteOwnerOnClose: true })).toThrow(/no automatic stale takeover/)
+    expect(fs.readFileSync(marker, 'utf8')).toBe(previousMarker)
     expect(fs.readFileSync(file, 'utf8')).toBe(before)
     expect(open(file, { readOnly: true }).seq).toBe(1)
   }, 20000)

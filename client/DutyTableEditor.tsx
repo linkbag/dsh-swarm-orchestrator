@@ -250,7 +250,7 @@ export function DutyTableEditor({ board, onSaved }: { board: Board | null; onSav
               setState((current) => editDraft(current, { ...current.value, locked: value }))
               setSavedAt(null)
             }} />
-            {t('roster.overrideLock')}
+            {t(board?.capabilities?.includes('locked-role-routes') ? 'roster.routeLock' : 'roster.overrideLock')}
           </label>
           {locked && (
             <input
@@ -322,6 +322,9 @@ export function DutyTableEditor({ board, onSaved }: { board: Board | null; onSav
             <div className="dsh-swarm-field">
               <span>{t('roster.field.fallbacks')}</span>
               {role.fallbacks.length === 0 && <p className="dsh-swarm-dim">{t('roster.field.noFallbacks')}</p>}
+              {role.fallbacks.some((fallback) => fallback.provider !== role.provider) && (
+                <p className="dsh-swarm-cross-provider">{t('roster.field.crossProvider')}</p>
+              )}
               <ol className="dsh-swarm-fallbacks">
                 {role.fallbacks.map((fallback, index) => (
                   <li key={encodeModel(fallback.provider, fallback.model)}>

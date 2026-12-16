@@ -14,7 +14,7 @@ It has already shipped real work: the first production run reverse-engineered a 
 
 ### Current DSH and local Ollama models
 
-Version 0.6.36 supports the managed subagent API in DSH 0.2.2-rc.5 and 0.2.3-alpha.4. Swarm uses the Host's authenticated owner connection and inherits the dispatching session's permissions. A role may select a named DSH agent preset in the Roster. On these hosts, put tool restrictions in that preset. A role with a legacy `toolFilter` will stop before dispatch until the operator migrates its restrictions. Its persona text is included in the child's task instructions.
+Version 0.6.40 includes DSH 0.3.0 release candidates in its peer ranges and retains support for the managed subagent API in DSH 0.2.2-rc.5 and 0.2.3-alpha.4. Swarm uses the host's authenticated owner connection and inherits the dispatching session's permissions. A role may select a named DSH agent preset in the Roster. On these hosts, put tool restrictions in that preset. A role with a legacy `toolFilter` will stop before dispatch until the operator migrates its restrictions. Its persona text is included in the child's task instructions.
 
 To use Ollama on the same machine, add its route to the web profile's `llm-pi-ai` provider map. Keep all existing provider entries. Use a model ID returned by your own `ollama list` and match the context window to its deployment.
 
@@ -124,7 +124,11 @@ Example dispatch fields (not an instruction to execute):
 
 A writable `EventStore` acquires a non-expiring exclusive-create `.owner` marker **before loading or torn-tail repair** and holds it through append/fsync/rollback and service drain. A second cooperating writer refuses to open; it never silently becomes a reader. `new EventStore(file, { readOnly: true })` is an explicit write-free replay snapshot, not a concurrent transaction or automatic tail repair.
 
-New appends use **store protocol 3**, so older readers refuse rather than silently ignore acceptance/budget semantics. Existing legacy/v2 records and original stored cursors are preserved, not rewritten. Back up quiescent storage before a deliberate upgrade; **do not downgrade a protocol-3 store to an older binary**. A crash leaves its marker: only an operator who has proved **all** old writers stopped may preserve the marker as incident evidence and perform manual recovery. PID age, heartbeat expiry and epochs are not permission to steal it. This coordinates cooperating local writers on an atomic-exclusive-create filesystem; it does not fence raw writers, marker deletion, namespace replacement or remote/distributed filesystems, nor promise directory-entry durability after power loss.
+New appends use **store protocol 3**. Older readers refuse to open the store. Existing legacy/v2 records and original stored cursors are preserved. Back up quiescent storage before a deliberate upgrade. **Do not downgrade a protocol-3 store to an older binary**.
+
+By default, a crash leaves the marker in place. For a local Windows storage directory, set `windowsDeleteOwnerOnClose: true` to let Windows delete a newly created marker when its last handle closes, even after a forced host exit. This requires a Windows Node build with libuv's `UV_FS_O_TEMPORARY` flag. Other builds retain the default behavior. The option never clears an existing marker.
+
+If a marker survives, verify **all** old writers have stopped before archiving it and restarting. A PID, elapsed time or a missed heartbeat cannot prove the writer stopped. This protocol requires cooperating local writers and atomic exclusive creation. It offers no protection against raw writes, marker deletion, directory replacement or distributed filesystems. Power loss can affect directory entries.
 
 #### Safe validation and deployment gate
 
@@ -215,6 +219,12 @@ Then restart `dsh web` (or reload the profile). You should see the **Swarm** tab
 
 ### 2 · Assign models to roles
 
+To keep Swarm on one provider, pin the desired model for **every** active role, including reviewers. Clear each fallback chain, enable **Lock roster and enforce pinned model chains**, then save. Locked roles with a primary ignore per-task model overrides, including overrides from existing runs. Unpinned roles can still inherit a route. To edit the saved roster, clear the lock and save. Hosts showing only **manual override lock** protect edits but need a restart with the updated plugin to enforce routing.
+
+A locked role also checks the provider and model of each tracked child request before forwarding it to the model adapter. Requests outside the pinned chain are blocked. This covers Swarm's observed streams, including reviewers. Ordinary DSH chats and untracked requests keep their own routing.
+
+A fallback on a different provider can consume its quota. Automatic failure retries advance through the configured models. Manual retries and cancelled siblings start from the current primary and initial effort. The automatic retry limit and provider retry deadlines still apply. On a quota hold, check the provider in the message and the **Next model** preview in the task drawer. Correct the roster before retrying the held task, then resume the run if paused. **Previous builder** identifies the earlier attempt.
+
 Open the **Swarm** tab in any chat and switch to **Roster** — or open **Settings → AI Swarm**, the same editor reachable from anywhere. The four built-in roles:
 
 | Role | What it does |
@@ -229,7 +239,7 @@ For each role, pick a model from the dropdown. It lists **every provider configu
 Optional, per role (all have sane defaults):
 
 - **Fallback chain** — models tried in order if the primary is unavailable.
-- **Effort + effort ladder** — the role's pinned reasoning effort; rungs advance per attempt and always end unpinned, and a level a model's declared map excludes is stripped before spawning.
+- **Effort and effort ladder** — automatic retries step down through the configured levels and eventually leave effort unpinned. Manual retries start with the initial effort. Swarm skips levels the model declares unsupported.
 - **Concurrency cap** — limit simultaneous agents of this role.
 - **Spawn timeout** — per-role override of the no-progress window that reclaims a silent child.
 - **Agent preset and tool filter** — select a DSH preset for role-specific tools on current hosts. Earlier hosts support inline allow and deny lists.
@@ -292,6 +302,7 @@ Everything has a default; override in your profile's `cordis.patch.yml`:
   require: dsh-swarm-orchestrator
   config:
     storageDir: !!js dshHomePath("storages/swarm")   # event log + duty table
+    windowsDeleteOwnerOnClose: false  # opt in only on a local Windows filesystem
     maxConcurrent: 50           # simultaneous task agents per run
     maxTotalConcurrentAgents: 100 # global cap across ALL runs (they share the budget)
     adaptiveConcurrency: true   # shrink on provider pain, recover on success
@@ -346,7 +357,7 @@ Written plainly, because a limit you discover in production costs far more than 
 
 - **The board reports disk truth, and the disk can lag the model.** A task agent may finish its work without performing every bookkeeping step the protocol asks of it (for example, writing its `.dsh-swarm/task-<id>.json` report). The board shows what was actually recorded, not what the agent claimed. Treat a task's summary as evidence of what was recorded, and verify deliverables yourself.
 - **Evidence contracts are advisory for files, hard for commands.** On advisory/legacy runs, a missing or empty `evidence.files` entry becomes a board warning; new `evidence: "required"` policy holds invalid files/structural artifacts, while a failing `evidence.commands` entry always blocks completion (after one command-only recheck, a persistent failure parks the task for a human rather than re-running the work). Scope control is therefore a completion-time audit, not write interception — nothing stops an agent from writing outside its declared `writes` scope; the dispatcher only warns about overlapping scopes at dispatch time.
-- **One cooperating writable host owns a storage root.** The event-store ownership marker refuses a second writable open and persists after a crash; it is not a distributed lock. Never share the same storage root with old/uncooperative writers or manually steal a live marker.
+- **One cooperating writable host owns a storage root.** The ownership marker blocks a second writable open and survives a crash by default. Never share the same storage root with old or uncooperative writers or manually steal a live marker.
 - **Member messaging is one-directional.** Task agents can report progress to the dispatcher; they cannot message each other. Coordination happens through the DAG (dependencies and write scopes), not conversation.
 - **One role may hold several concurrent tasks.** The dispatcher bounds concurrency by role and globally, not one-open-task-per-agent, so a single role can own multiple in-flight tasks at once.
 - **Recovery is bounded per boot, not globally.** Orphan recovery requeues a stranded task at most once per host start. A host that restarts repeatedly will requeue the same unwilling task repeatedly — by design, so an unfinished task is not silently abandoned.

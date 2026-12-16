@@ -34,6 +34,7 @@
   padding: 24px;
 }
 .dsh-swarm-dim { opacity: 0.65; font-size: 12px; }
+.dsh-swarm-cross-provider { font-size: 12px; color: var(--dsh-swarm-amber, rgb(210, 153, 34)); margin: 2px 0; }
 
 .dsh-swarm-body {
   flex: 1;

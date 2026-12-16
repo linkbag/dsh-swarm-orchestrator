@@ -45,7 +45,7 @@ const taskItemSchema = {
     model: {
       type: 'object' as const,
       additionalProperties: true,
-      description: 'Per-task model override (wins over the role pin): { provider, model }',
+      description: 'Optional { provider, model } for this task. Locked role pins take precedence.',
       properties: {
         provider: { type: 'string' as const, required: true as const },
         model: { type: 'string' as const, required: true as const },

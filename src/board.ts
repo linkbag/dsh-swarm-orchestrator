@@ -1,4 +1,4 @@
-import type { DutyTable, Run, Task } from './domain/types.js'
+import type { DutyTable, ModelRef, Run, Task } from './domain/types.js'
 import type { SwarmState } from './domain/projection.js'
 import type { RuntimeOverrides } from './domain/runtime-store.js'
 import { HARDENING_CAPABILITIES } from './capabilities.js'
@@ -14,7 +14,8 @@ export interface BoardSnapshot {
   accounting?: RequestLedgerSummary[]
   seq: number
   runs: Run[]
-  tasks: Task[]
+  /** Preview computed from the current roster, distinct from the last actual builder. */
+  tasks: Array<Task & { nextModel?: ModelRef }>
   roles: DutyTable['roles']
   override?: DutyTable['override']
   at: number
@@ -49,7 +50,7 @@ export interface RemovedRun {
  * observed as a bare `unknown action "…"` with nothing happening. Add a capability
  * here whenever a release adds a dashboard action.
  */
-export const BOARD_CAPABILITIES: readonly string[] = ['run-curation', 'interrupt-task', 'complete-task', 'observed-review-cas', 'policy-v1', 'cursor-wait', 'observed-request-accounting']
+export const BOARD_CAPABILITIES: readonly string[] = ['run-curation', 'interrupt-task', 'complete-task', 'observed-review-cas', 'policy-v1', 'cursor-wait', 'observed-request-accounting', 'locked-role-routes']
 
 const MAX_RUNS = 50
 

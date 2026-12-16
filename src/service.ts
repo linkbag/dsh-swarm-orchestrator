@@ -481,7 +481,9 @@ export class SwarmService extends Service {
     // degrade the plugin, never leave a discoverable half-initialized instance.
     for (const key of Object.keys(RUNTIME_LIMITS) as Array<keyof typeof RUNTIME_LIMITS>) validateRuntimeInteger(key, config[key])
     mkdirSync(config.storageDir, { recursive: true })
-    const events = new EventStore(join(config.storageDir, 'events.jsonl'))
+    const events = new EventStore(join(config.storageDir, 'events.jsonl'), {
+      windowsDeleteOwnerOnClose: config.windowsDeleteOwnerOnClose,
+    })
     const { duty, runtime, initialState, requests } = (() => {
       try {
         return { duty: new DutyTableStore(join(config.storageDir, 'duty-table.json')), runtime: new RuntimeStore(join(config.storageDir, 'runtime.json')), initialState: fold(events.all()), requests: new RequestLedger(events.all(), (kind, fields) => events.append(kind, fields)) }
@@ -1429,6 +1431,14 @@ export class SwarmService extends Service {
       spawnTimeoutSeconds: this.rt('spawnTimeoutSeconds'),
     }
     const snapshot = buildBoardSnapshot(visible, this.duty.get(), this.events.seq, PLUGIN_VERSION, { cwd: scopeCwd, unresolvable: scopeUnresolvable }, effectiveRuntime, removedRuns)
+    snapshot.tasks = snapshot.tasks.map((task) => {
+      if (!['retrying', 'failed', 'blocked', 'pending'].includes(task.status)) return task
+      const run = visible.runs.get(task.runId)
+      if (run === undefined || run.status === 'completed' || run.status === 'aborted') return task
+      if (this.duty.role(task.role) === undefined) return task
+      const next = this.resolveCandidates(run, task.role, task)?.[0]
+      return next === undefined ? task : { ...task, nextModel: { provider: next.provider, model: next.model } }
+    })
     snapshot.accounting = snapshot.runs.map((run) => this.requests.summary(run.id))
     return snapshot
   }
@@ -1444,7 +1454,10 @@ export class SwarmService extends Service {
       for (const task of tasks) byStatus.set(task.status, (byStatus.get(task.status) ?? 0) + 1)
       lines.push(`${run.id} [${run.status}] "${run.title}" — ${tasks.length} tasks: ${[...byStatus.entries()].map(([s, n]) => `${n} ${s}`).join(', ')}`)
       for (const task of tasks) {
-        lines.push(`  - ${task.id} [${task.status}] (${task.role}${task.agent?.model !== undefined ? ` @ ${task.agent.provider ?? ''}/${task.agent.model}` : ''})${run.policy !== undefined ? ' observed=' + JSON.stringify({ attemptId: task.attemptId, status: task.status, attemptRevoked: task.attemptRevoked === true }) : ''}${task.lastNote !== undefined ? ` — ${String(task.lastNote).slice(0, 160)}` : ''}`)
+        const previous = ['retrying', 'failed', 'blocked', 'pending'].includes(task.status)
+        const actual = task.agent?.model !== undefined ? ` ${previous ? 'previous' : '@'} ${task.agent.provider ?? ''}/${task.agent.model}` : ''
+        const next = task.nextModel ? ` next ${task.nextModel.provider}/${task.nextModel.model}` : ''
+        lines.push(`  - ${task.id} [${task.status}] (${task.role}${actual}${next})${run.policy !== undefined ? ' observed=' + JSON.stringify({ attemptId: task.attemptId, status: task.status, attemptRevoked: task.attemptRevoked === true }) : ''}${task.lastNote !== undefined ? ` — ${String(task.lastNote).slice(0, 160)}` : ''}`)
       }
     }
     return lines.join('\n')
@@ -1523,25 +1536,23 @@ export class SwarmService extends Service {
    * is resolvable — the caller then fails the task with an actionable reason.
    */
   private resolveCandidates(run: Run, roleId: string, task?: Task): Array<{ provider: string; model: string }> | undefined {
-    // K4: an explicit per-task model override leads the whole chain.
-    if (task?.model !== undefined && task.model.provider.length > 0 && task.model.model.length > 0) {
+    let chain = this.duty.resolveChain(roleId)
+    // K4: a pinned, locked roster takes precedence even over a stored task
+    // override from a dispatch that predates the lock.
+    if (task?.model?.provider && task.model.model && !this.duty.hasLockedRoute(roleId)) {
       const override: ModelRef = { provider: task.model.provider, model: task.model.model }
-      const rest = this.duty.resolveChain(roleId).filter((c) => !(c.provider === override.provider && c.model === override.model))
-      return [override, ...rest]
+      chain = [override, ...chain.filter((c) => c.provider !== override.provider || c.model !== override.model)]
     }
-    const fallback = run.dispatch?.provider !== undefined && run.dispatch?.model !== undefined
-      ? { provider: run.dispatch.provider, model: run.dispatch.model }
-      : undefined
-    const chain = this.duty.resolveChain(roleId).map((candidate) =>
-      (candidate.provider.length === 0 || candidate.model.length === 0) && fallback !== undefined
-        ? fallback
-        : candidate,
-    )
-    // An unpinned role resolves to an EMPTY chain ("inherit the deployment
-    // default") — with a captured run route that default is the route.
-    if (chain.length === 0 && fallback !== undefined) return [fallback]
-    const first = chain[0]
-    if (first === undefined || first.provider.length === 0 || first.model.length === 0) return undefined
+    if (chain.length === 0) {
+      if (!run.dispatch?.provider || !run.dispatch.model) return undefined
+      return [{ provider: run.dispatch.provider, model: run.dispatch.model }]
+    }
+    // Only an automatic retry rotates. Follow the last actual candidate, including
+    // in-attempt fallbacks. A removed candidate resets routing to today's primary.
+    if (task?.status === 'retrying' && task.automaticRetryStep && chain.length > 1) {
+      const index = chain.findIndex((c) => c.provider === task.agent?.provider && c.model === task.agent?.model)
+      if (index >= 0) return [...chain.slice(index + 1), ...chain.slice(0, index + 1)]
+    }
     return chain
   }
 
@@ -1801,12 +1812,8 @@ export class SwarmService extends Service {
    * proved the value was never the problem. Stripping the pin BEFORE the spawn
    * avoids that wasted child, and the wasted retry, entirely.
    *
-   * Why the primary decides: the request goes to the primary first, and the chain is
-   * rotated per attempt (A6), so a rotated chain legitimately re-enables the pin on a
-   * model that declares support. A FALLBACK that refuses the pin is not rung-retried
-   * on itself — the rung retry re-runs the primary; a mid-chain refusal converges on
-   * the next task attempt, where A6 rotation makes that model primary and this strip
-   * applies.
+   * The first candidate can change on automatic retries. Check support on
+   * each candidate, including an immediate fallback within an attempt.
    *
    * Why the candidate is NOT dropped: the pin is a preference, model diversity is
    * not. Dropping a candidate because of a pin loses a working model for the run.
@@ -2143,7 +2150,7 @@ export class SwarmService extends Service {
   }
 
   private retryAt(task: Task): number {
-    return Math.max(task.retryNotBefore ?? 0, task.updatedAt + Math.min(this.rt('retryBackoffBaseMs') * 2 ** Math.max(0, task.attempts - 1), 60000))
+    return Math.max(task.retryNotBefore ?? 0, task.updatedAt + Math.min(this.rt('retryBackoffBaseMs') * 2 ** Math.max(0, (task.automaticRetryStep ?? 0) - 1), 60000))
   }
 
   /** Launch ready tasks up to the concurrency caps. Sync planning; spawns are staggered + fire-and-track. */
@@ -2161,12 +2168,22 @@ export class SwarmService extends Service {
         continue
       }
       for (const task of tasks) {
+        if (task.status !== 'pending' && task.status !== 'retrying' && task.status !== 'blocked') continue
+        const deps = task.blockedBy ?? []
+        const dead = deps.find((id) => {
+          const status = state.tasks.get(run.id + '/' + id)?.status
+          return status === 'failed' || status === 'blocked'
+        })
         if (task.status === 'blocked') {
-          if (task.humanReview !== true && task.blockedReason?.startsWith('upstream task ') === true && (task.blockedBy?.length ?? 0) > 0 && task.blockedBy!.every((id) => { const dependency = state.tasks.get(run.id + '/' + id); return dependency !== undefined && isAccepted(dependency) && !this.hasTaskHolder(taskKeyOf(dependency)) })) this.events.append('task/unblocked', { runId: run.id, taskId: task.id, data: { source: 'operator' } })
+          // A repaired dependency puts descendants back in the queue. isReady
+          // and dependenciesSettled still require acceptance and writer drain.
+          if (dead === undefined && task.humanReview !== true && task.acceptanceState !== 'held'
+            && task.blockedReason?.startsWith('upstream task ') && deps.length > 0
+            && deps.every((id) => state.tasks.has(run.id + '/' + id))) {
+            this.events.append('task/unblocked', { runId: run.id, taskId: task.id, data: { source: 'operator' } })
+          }
           continue
         }
-        if (task.status !== 'pending' && task.status !== 'retrying') continue
-        const dead = (task.blockedBy ?? []).find((id) => { const status = state.tasks.get(run.id + '/' + id)?.status; return status === 'failed' || status === 'blocked' })
         if (dead !== undefined) this.events.append('task/blocked', { runId: run.id, taskId: task.id, data: { source: 'operator', reason: 'upstream task ' + dead + ' did not complete' } })
         if (task.status === 'retrying') later(this.retryAt(task))
       }
@@ -2298,16 +2315,15 @@ export class SwarmService extends Service {
       this.scheduleHumanWaitingNotify(runId)
       return
     }
-    let candidates = this.resolveCandidates(run, task.role, task)
+    const candidates = this.resolveCandidates(run, task.role, task)
     if (candidates === undefined) {
       this.events.append('task/failed', { runId, taskId: task.id, data: { source: 'operator', retry: false, reason: 'no model route for role "' + task.role + '": pin a provider/model in the Swarm Roster, or dispatch from a session with a configured model' } })
       return
     }
-    if (task.attempts >= 1 && candidates.length > 1) {
-      const offset = task.attempts % candidates.length
-      candidates = [...candidates.slice(offset), ...candidates.slice(0, offset)]
+    if (task.model && this.duty.hasLockedRoute(task.role) && (task.model.provider !== role.provider || task.model.model !== role.model)) {
+      this.ctx.logger('swarm').warn('Ignoring task model override for %s because the %s roster route is locked', key, task.role)
     }
-    const rungs = this.effortRungs(role, task.attempts + 1)
+    const rungs = this.effortRungs(role, task.status === 'retrying' ? (task.automaticRetryStep ?? 0) + 1 : 1)
     const effort = this.preflightEffort(task.role, candidates, rungs[0]).effort
     const controller = new AbortController()
     const childController = new AbortController()
@@ -2407,12 +2423,18 @@ export class SwarmService extends Service {
       const failureClass = typed?.kind === 'quota' ? 'quota' : typed?.kind === 'transient' ? 'provider' : typed !== undefined ? 'other' : classifyFailure(reason)
       if (failureClass !== 'other') this.shrinkConcurrency(runId)
       const terminal = typed !== undefined && ['permanent', 'quota', 'cancelled'].includes(typed.kind)
-      const retry = !terminal && this.view().tasks.get(key)!.attempts <= this.rt('maxRetries')
-      const baseDelay = Math.min(this.rt('retryBackoffBaseMs') * 2 ** Math.max(0, this.view().tasks.get(key)!.attempts - 1), 60000)
+      const failedTask = this.view().tasks.get(key)!
+      // Preserve the existing total attempt budget even when routing resets.
+      const retry = !terminal && failedTask.attempts <= this.rt('maxRetries')
+      const baseDelay = Math.min(this.rt('retryBackoffBaseMs') * 2 ** (failedTask.automaticRetryStep ?? 0), 60000)
       const delay = Math.max(baseDelay, typed?.retryAfterMs ?? 0)
       const retryNotBefore = Date.now() + delay + (run.policy !== undefined && delay > 0 ? Math.floor(Math.random() * Math.min(1000, delay * 0.1)) : 0)
       const humanHold = run.policy !== undefined && (typed?.kind === 'permanent' || typed?.kind === 'quota')
-      const safeReason = humanHold ? `model work held: ${typed!.code}${typed?.status !== undefined ? ` (HTTP ${typed.status})` : ''}; repair configuration/budget or explicitly retry` : reason
+      const route = failedTask.agent
+      const routeHint = route?.provider && route.model ? ` on ${route.provider}/${route.model}` : ''
+      const safeReason = typed?.code === 'SWARM_ROUTE_LOCKED'
+        ? `Model request blocked before sending. The request was outside the locked ${task.role} roster. Check the provider and model before retrying.`
+        : humanHold ? `model work held: ${typed!.code}${typed?.status !== undefined ? ` (HTTP ${typed.status})` : ''}${routeHint}. Check the role, fallbacks and budget before retrying.` : reason
       this.events.append('task/failed', { runId, taskId: task.id, data: d({ retry: failureClass === 'quota' ? false : retry, ...(retry ? { retryNotBefore } : {}), humanHold, cancelled: typed?.kind === 'cancelled', ...(typed !== undefined ? { failure: typed } : {}), reason: failureClass === 'quota' && !humanHold ? 'provider quota exhausted (before this failure: ' + reason + ')' : safeReason }) })
       if (humanHold) this.scheduleHumanWaitingNotify(runId)
       if (failureClass === 'quota') this.pauseRun(runId, safeReason)
@@ -2677,6 +2699,15 @@ export class SwarmService extends Service {
     const task = this.view().tasks.get(ref.taskKey)!
     const run = this.view().runs.get(task.runId)!
     const flight = this.inFlight.get(ref.taskKey)
+    // A host hook or a roster edit may have changed the route since spawn.
+    // Guard only owned requests, using the actual review role during review.
+    const roleId = flight?.roleId ?? task.role
+    if (this.duty.hasLockedRoute(roleId) && !this.duty.resolveChain(roleId).some((item) =>
+      item.provider === route.provider && item.model === route.model)) {
+      const code = 'SWARM_ROUTE_LOCKED'
+      this.recordChildFailure(sessionId, { code })
+      throw Object.assign(new Error(`Swarm blocked an off-roster model request for locked role ${roleId}`), { code })
+    }
     const phase: RequestAttribution['phase'] = route.purpose === 'compaction' ? 'compaction' : flight?.phase === 'review' ? 'review' : 'build'
     const id = this.requests.reserve({ runId: run.id, taskId: task.id, attemptId: task.attemptId ?? 'legacy', sessionId, phase }, route, run.budget)
     this.requests.sent(id)
@@ -2711,6 +2742,9 @@ export class SwarmService extends Service {
 
   recordChildFailure(sessionId: string, failure: Parameters<typeof classifyLlmFailure>[0], cancelled = false, directParentSessionId?: string): ClassifiedFailure | undefined {
     if (this.effortOverrideFor(sessionId) === undefined && !this.ownsRetryForChild(sessionId, directParentSessionId)) return undefined
+    // The host may wrap our pre-send refusal as an unknown transport error.
+    const previous = this.childFailures.get(sessionId)
+    if (previous?.code === 'SWARM_ROUTE_LOCKED' && !cancelled) return previous
     if (!this.childFailures.has(sessionId) && this.childFailures.size >= 4096) throw new Error('bounded child failure capture exhausted; admission refused')
     const classified = classifyLlmFailure(failure, cancelled)
     this.childFailures.set(sessionId, classified)

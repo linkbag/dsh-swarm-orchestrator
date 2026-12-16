@@ -750,6 +750,128 @@ describe('operator decisions while paused', () => {
   })
 })
 
+describe('roster routes across retries', () => {
+  const primary = { provider: 'deepseek-official', model: 'deepseek-flash' }
+  const backup = { provider: 'zai', model: 'glm-5.3' }
+  const configure = (service: SwarmService, locked = false) => {
+    const table = service.duty.get()
+    Object.assign(table.roles.builder, primary, { reasoningEffort: 'max', effortFallbacks: ['high'], fallbacks: locked ? [] : [backup] })
+    table.override = { enabled: locked, at: Date.now() }
+    service.setDutyTable(table, 'test')
+  }
+
+  it('restarts both a manual retry and its cancelled sibling at the primary after a quota pause', async () => {
+    const r = await rig({ adaptiveConcurrency: false, maxRetries: 2, maxAttemptSeconds: 0 })
+    configure(r.service)
+    const runId = r.dispatch([task(), task({ id: 'b' })])
+    await flush()
+    expect(r.calls).toHaveLength(2)
+    r.service.recordChildFailure(r.calls[0].id, { code: 'QUOTA', status: 429 })
+    r.calls[0].finish(failure('quota'))
+    await flush()
+    expect(r.service.snapshot().runs[0].status).toBe('paused')
+    expect(findTask(r, runId).blockedReason).toContain('QUOTA (HTTP 429) on deepseek-official/deepseek-flash')
+    expect(findTask(r, runId, 'b')).toMatchObject({ status: 'retrying', nextModel: primary })
+    r.calls[1].finish()
+    await flush()
+    r.service.retryTask(runId, 'a', 'owner', observation(r.service, runId))
+    expect(findTask(r, runId)).toMatchObject({ status: 'retrying', nextModel: primary })
+    expect(findTask(r, runId).blockedReason).toBeUndefined()
+    const replay = fold(r.service.events.all())
+    for (const id of ['a', 'b']) {
+      const item = replay.tasks.get(runId + '/' + id)!
+      expect(item.automaticRetryStep).toBeUndefined()
+      expect(item.attempts).toBe(1)
+    }
+    expect(r.calls).toHaveLength(2)
+    r.service.resumeRun(runId)
+    await flush()
+    expect(r.calls).toHaveLength(4)
+    for (const call of r.calls.slice(2)) expect(call.options.agentOptions).toMatchObject({ ...primary, reasoningEffort: 'max' })
+  })
+
+  it('returns descendants to the queue after a late retry without running them before acceptance', async () => {
+    const r = await rig({ maxRetries: 1, adaptiveConcurrency: false, maxAttemptSeconds: 0 })
+    configure(r.service, true)
+    const runId = r.dispatch([task(), task({ id: 'b', blockedBy: ['a'] }), task({ id: 'c', blockedBy: ['b'] })])
+    await flush()
+    r.service.recordChildFailure(r.calls[0].id, { code: 'QUOTA', status: 429 })
+    r.calls[0].finish(failure())
+    await flush()
+    r.service.resumeRun(runId)
+    await flush()
+    for (const id of ['b', 'c']) expect(findTask(r, runId, id).status).toBe('blocked')
+    expect(r.calls).toHaveLength(1)
+    r.service.retryTask(runId, 'a', 'owner', observation(r.service, runId))
+    await flush()
+    for (const id of ['b', 'c']) {
+      expect(findTask(r, runId, id)).toMatchObject({ status: 'pending', attempts: 0, nextModel: primary })
+      expect(findTask(r, runId, id).blockedReason).toBeUndefined()
+    }
+    expect(r.calls).toHaveLength(2)
+    r.calls[1].finish()
+    await flush()
+    expect(findTask(r, runId, 'b').status).toBe('running')
+    expect(findTask(r, runId, 'c').status).toBe('pending')
+    r.calls[2].finish()
+    await flush()
+    expect(findTask(r, runId, 'c').status).toBe('running')
+    r.calls[3].finish()
+    await flush()
+    expect(r.service.snapshot().runs[0].status).toBe('completed')
+  })
+
+  it('rotates on a transient error, identifies a quota failure on the fallback, then respects a corrected roster', async () => {
+    const r = await rig({ maxRetries: 3, maxAttemptSeconds: 0, retryBackoffBaseMs: 100 })
+    configure(r.service)
+    const runId = r.dispatch([task()])
+    await flush()
+    r.service.recordChildFailure(r.calls[0].id, { code: 'SERVER', status: 503 })
+    r.calls[0].finish(failure())
+    await flush()
+    expect(findTask(r, runId)).toMatchObject({ status: 'retrying', nextModel: backup })
+    expect(fold(r.service.events.all()).tasks.get(runId + '/a')?.automaticRetryStep).toBe(1)
+    await vi.advanceTimersByTimeAsync(110)
+    expect(r.calls[1].options.agentOptions).toMatchObject({ ...backup, reasoningEffort: 'high' })
+    r.service.recordChildFailure(r.calls[1].id, { code: 'QUOTA', status: 429 })
+    r.calls[1].finish(failure())
+    await flush()
+    expect(findTask(r, runId).blockedReason).toContain('QUOTA (HTTP 429) on zai/glm-5.3')
+    configure(r.service, true)
+    r.service.retryTask(runId, 'a', 'owner', observation(r.service, runId))
+    r.service.resumeRun(runId)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(r.calls[2].options.agentOptions).toMatchObject({ ...primary, reasoningEffort: 'max' })
+    r.service.recordChildFailure(r.calls[2].id, { code: 'SERVER', status: 503 })
+    r.calls[2].finish(failure())
+    await vi.advanceTimersByTimeAsync(110)
+    expect(r.calls[3].options.agentOptions).toMatchObject(primary)
+    r.calls[3].finish(failure())
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(r.calls).toHaveLength(4) // resetting route choice does not expand the automatic retry budget
+  })
+
+  it('applies the lock to both new and already dispatched model overrides', async () => {
+    const r = await rig({ maxRetries: 1, maxAttemptSeconds: 0, retryBackoffBaseMs: 500 })
+    configure(r.service)
+    const runId = r.dispatch([task({ model: backup })])
+    await flush()
+    expect(r.calls[0].options.agentOptions).toMatchObject(backup)
+    r.service.recordChildFailure(r.calls[0].id, { code: 'SERVER', status: 503 })
+    r.calls[0].finish(failure())
+    await flush()
+    configure(r.service, true)
+    expect(findTask(r, runId).nextModel).toEqual(primary)
+    await vi.advanceTimersByTimeAsync(600)
+    expect(r.calls[1].options.agentOptions).toMatchObject(primary)
+    r.calls[1].finish()
+    await flush()
+    r.dispatch([task({ model: backup })])
+    await flush()
+    expect(r.calls[2].options.agentOptions).toMatchObject(primary)
+  })
+})
+
 describe('bounded progress and operator intent', () => {
   it('honors durable provider retry-after despite a zero runtime base and replay', async () => {
     const r = await rig({ maxRetries: 1, retryBackoffBaseMs: 0, maxAttemptSeconds: 0 })
@@ -805,11 +927,57 @@ describe('bounded progress and operator intent', () => {
 
 describe('composed request/retry hooks and drain authority', () => {
   const request = (id: string) => ({ provider: 'fake', model: 'model', sessionId: id, messages: [], signal: new AbortController().signal })
-  async function consume(r: Awaited<ReturnType<typeof rig>>, id: string, terminal: () => AsyncIterable<StreamChunk>) {
+  async function consume(r: Awaited<ReturnType<typeof rig>>, id: string, terminal: () => AsyncIterable<StreamChunk>, route?: { provider: string; model: string }) {
     const seen: StreamChunk[] = []
-    for await (const chunk of r.ctx.waterfall({} as never, 'llm/stream', request(id) as never, terminal)) seen.push(chunk)
+    for await (const chunk of r.ctx.waterfall({} as never, 'llm/stream', { ...request(id), ...route } as never, terminal)) seen.push(chunk)
     return seen
   }
+
+  it('blocks off-roster streams before adapter invocation and keeps unrelated chats independent', async () => {
+    const r = await rig({ maxRetries: 2 })
+    const table = r.service.duty.get()
+    const primary = { provider: 'deepseek-official', model: 'deepseek-flash' }
+    Object.assign(table.roles.builder, primary, { fallbacks: [] })
+    table.override = { enabled: true, at: Date.now() }
+    r.service.setDutyTable(table, 'test')
+    const runId = r.dispatch([task()])
+    await flush()
+    const adapter = vi.fn(async function* (): AsyncGenerator<StreamChunk> { yield { type: 'finish', reason: { kind: 'stop' } } })
+    await consume(r, 'ordinary-chat', adapter)
+    const id = r.calls[0].id
+    await consume(r, id, adapter, primary)
+    await expect(consume(r, id, adapter, { provider: 'zai', model: 'glm-5.3' })).rejects.toMatchObject({ code: 'SWARM_ROUTE_LOCKED' })
+    expect(adapter).toHaveBeenCalledTimes(2)
+    expect(r.service.events.all().filter((e) => e.kind === 'request/reserved')).toHaveLength(1)
+    r.service.recordChildFailure(id, { code: 'UNKNOWN' })
+    r.calls[0].finish(failure())
+    await flush()
+    expect(findTask(r, runId)).toMatchObject({ status: 'blocked', acceptanceState: 'held', nextModel: primary })
+    expect(findTask(r, runId).blockedReason).toContain('blocked before sending')
+    expect(r.calls).toHaveLength(1)
+  })
+
+  it('guards review streams with the reviewer chain, including intentional fallbacks', async () => {
+    const r = await rig()
+    const table = r.service.duty.get()
+    const builder = { provider: 'deepseek-official', model: 'deepseek-flash' }
+    const reviewer = { ...builder, model: 'review' }
+    const fallback = { ...builder, model: 'review-backup' }
+    Object.assign(table.roles.builder, builder, { fallbacks: [] })
+    Object.assign(table.roles.reviewer, reviewer, { fallbacks: [fallback] })
+    table.override = { enabled: true, at: Date.now() }
+    r.service.setDutyTable(table, 'test')
+    r.dispatch([task({ reviewBy: 'reviewer' })])
+    await flush()
+    r.calls[0].finish()
+    await flush()
+    const adapter = vi.fn(async function* (): AsyncGenerator<StreamChunk> { yield { type: 'finish', reason: { kind: 'stop' } } })
+    const id = r.calls[1].id
+    await consume(r, id, adapter, reviewer)
+    await consume(r, id, adapter, fallback)
+    await expect(consume(r, id, adapter, builder)).rejects.toThrow(/locked role reviewer/)
+    expect(adapter).toHaveBeenCalledTimes(2)
+  })
 
   it('journals an actual composed provider-attempt stream, keeps unknown exposure, and replays without sends', async () => {
     const r = await rig()
