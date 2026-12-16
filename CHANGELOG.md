@@ -2,6 +2,11 @@
 
 Notable changes to `dsh-swarm-orchestrator`. Versions follow the npm package.
 
+## 0.6.41 — English and Simplified Chinese guides
+
+- Updated both guides with a single-provider setup, quota recovery steps, storage recovery precautions and the defaults shipped in the web bundle.
+- Included `docs/zh-CN.md` in the npm package. Routing and retry behavior is unchanged from 0.6.40.
+
 ## 0.6.40 — Roster enforcement and retry recovery
 
 - Manual retries and cancelled siblings start with the current primary model and initial effort. Only automatic retries advance the model chain. Retry limits and provider deadlines still apply.

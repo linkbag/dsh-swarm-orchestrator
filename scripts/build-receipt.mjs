@@ -21,7 +21,7 @@ function tree(root, name, accept) {
 }
 export function collectBuildInputs(root) {
   const records = { ...tree(root, 'src', (p) => p.endsWith('.ts')), ...tree(root, 'client', (p) => /\.(?:ts|tsx|css)$/.test(p)), ...tree(root, 'scripts', (p) => /\.(?:mjs|mts)$/.test(p)) };
-  for (const file of ['package.json', 'pnpm-lock.yaml', 'tsconfig.json', 'tsconfig.build.json', 'cordis.patch.yml', 'README.md', 'LICENSE']) {
+  for (const file of ['package.json', 'pnpm-lock.yaml', 'tsconfig.json', 'tsconfig.build.json', 'cordis.patch.yml', 'README.md', 'docs/zh-CN.md', 'LICENSE']) {
     if (existsSync(join(root, file))) records[file] = digest(readFileSync(join(root, file)));
   }
   return Object.fromEntries(Object.entries(records).sort(([a], [b]) => a.localeCompare(b)));
